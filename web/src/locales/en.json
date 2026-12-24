@@ -1,0 +1,238 @@
+{
+  "{count} attachment files.": {
+    "one": "{count} attachment file.",
+    "other": "{count} attachment files."
+  },
+  "{count} confidential issues": {
+    "one": "{count} confidential issue",
+    "other": "{count} confidential issues"
+  },
+  "{count} days": {
+    "one": "{count} day",
+    "other": "{count} days"
+  },
+  "{count} days overdue": {
+    "one": "{count} day overdue",
+    "other": "{count} days overdue"
+  },
+  "{count} issues": {
+    "one": "{count} issue",
+    "other": "{count} issues"
+  },
+  "{count} issues · {percent} done": {
+    "one": "{count} issue · {percent} done",
+    "other": "{count} issues · {percent} done"
+  },
+  "{count} issues are here from an earlier import and are skipped": {
+    "one": "{count} issue is here from an earlier import and is skipped",
+    "other": "{count} issues are here from an earlier import and are skipped"
+  },
+  "{count} issues are planned for this sprint.": {
+    "one": "{count} issue is planned for this sprint.",
+    "other": "{count} issues are planned for this sprint."
+  },
+  "{count} issues imported": {
+    "one": "{count} issue imported",
+    "other": "{count} issues imported"
+  },
+  "{count} issues imported.": {
+    "one": "{count} issue imported.",
+    "other": "{count} issues imported."
+  },
+  "{count} links have this type. They get another one:": {
+    "one": "{count} link has this type. It gets another one:",
+    "other": "{count} links have this type. They get another one:"
+  },
+  "{count} members": {
+    "one": "{count} member",
+    "other": "{count} members"
+  },
+  "{count} open issues": {
+    "one": "{count} open issue",
+    "other": "{count} open issues"
+  },
+  "{count} operations": {
+    "one": "{count} operation",
+    "other": "{count} operations"
+  },
+  "{count} passkeys": {
+    "one": "{count} passkey",
+    "other": "{count} passkeys"
+  },
+  "{count} people": {
+    "one": "{count} person",
+    "other": "{count} people"
+  },
+  "{count} people are named in it; {matched} of them have an account here already (same e-mail address or name).": {
+    "one": "{count} person is named in it; {matched} of them has an account here already (same e-mail address or name).",
+    "other": "{count} people are named in it; {matched} of them have an account here already (same e-mail address or name)."
+  },
+  "{count} people can see this project.": {
+    "one": "{count} person can see this project.",
+    "other": "{count} people can see this project."
+  },
+  "{count} points": {
+    "one": "{count} point",
+    "other": "{count} points"
+  },
+  "{count} pull requests": {
+    "one": "{count} pull request",
+    "other": "{count} pull requests"
+  },
+  "{count} recovery codes left.": {
+    "one": "{count} recovery code left.",
+    "other": "{count} recovery codes left."
+  },
+  "{count} rows found. Match the columns:": {
+    "one": "{count} row found. Match the columns:",
+    "other": "{count} rows found. Match the columns:"
+  },
+  "{count} rules": {
+    "one": "{count} rule",
+    "other": "{count} rules"
+  },
+  "{count} sprints": {
+    "one": "{count} sprint",
+    "other": "{count} sprints"
+  },
+  "{count} sub-tasks": {
+    "one": "{count} sub-task",
+    "other": "{count} sub-tasks"
+  },
+  "{count} times": {
+    "one": "once",
+    "other": "{count} times"
+  },
+  "{count} views": {
+    "one": "{count} view",
+    "other": "{count} views"
+  },
+  "{count} widgets": {
+    "one": "{count} widget",
+    "other": "{count} widgets"
+  },
+  "{days} days in this status": {
+    "one": "{days} day in this status",
+    "other": "{days} days in this status"
+  },
+  "{measure} of {count} issues finished in the last {days} days: median {median}, 85th percentile {p85}.": {
+    "one": "{measure} of {count} issue finished in the last {days} days: median {median}, 85th percentile {p85}.",
+    "other": "{measure} of {count} issues finished in the last {days} days: median {median}, 85th percentile {p85}."
+  },
+  "{n} days left": {
+    "one": "{n} day left",
+    "other": "{n} days left"
+  },
+  "{n} hours": {
+    "one": "{n} hour",
+    "other": "{n} hours"
+  },
+  "{n} issues changed": {
+    "one": "{n} issue changed",
+    "other": "{n} issues changed"
+  },
+  "{n} time drafts": {
+    "one": "{n} time draft",
+    "other": "{n} time drafts"
+  },
+  "{n} weeks": {
+    "one": "{n} week",
+    "other": "{n} weeks"
+  },
+  "All {count} issues are done.": {
+    "one": "Its {count} issue is done.",
+    "other": "All {count} issues are done."
+  },
+  "Change in done over {count} days": {
+    "one": "Change in done over {count} day",
+    "other": "Change in done over {count} days"
+  },
+  "Created vs resolved over {count} days: {created} created, {resolved} resolved.": {
+    "one": "Created vs resolved over {count} day: {created} created, {resolved} resolved.",
+    "other": "Created vs resolved over {count} days: {created} created, {resolved} resolved."
+  },
+  "Cumulative flow over {count} days: {total} issues today, {wip} in progress.": {
+    "one": "Cumulative flow over {count} day: {total} issues today, {wip} in progress.",
+    "other": "Cumulative flow over {count} days: {total} issues today, {wip} in progress."
+  },
+  "Delete {n} issues?": {
+    "one": "Delete {n} issue?",
+    "other": "Delete {n} issues?"
+  },
+  "ended {n} days ago": {
+    "one": "ended {n} day ago",
+    "other": "ended {n} days ago"
+  },
+  "Import {count} issues": {
+    "one": "Import {count} issue",
+    "other": "Import {count} issues"
+  },
+  "in {count} days": {
+    "one": "in {count} day",
+    "other": "in {count} days"
+  },
+  "Issues finished in {count} days": {
+    "one": "Issues finished in {count} day",
+    "other": "Issues finished in {count} days"
+  },
+  "Its {count} sub-tasks are created too.": {
+    "one": "Its {count} sub-task is created too.",
+    "other": "Its {count} sub-tasks are created too."
+  },
+  "Its {count} sub-tasks move along.": {
+    "one": "Its {count} sub-task moves along.",
+    "other": "Its {count} sub-tasks move along."
+  },
+  "linked {count} commits": {
+    "one": "linked {count} commit",
+    "other": "linked {count} commits"
+  },
+  "Move the {count} unfinished issues to": {
+    "one": "Move the {count} unfinished issue to",
+    "other": "Move the {count} unfinished issues to"
+  },
+  "Ran {count} times, last {when}": {
+    "one": "Ran {count} time, last {when}",
+    "other": "Ran {count} times, last {when}"
+  },
+  "Released {name} · {count} issues moved": {
+    "one": "Released {name} · {count} issue moved",
+    "other": "Released {name} · {count} issues moved"
+  },
+  "Running difference of created and resolved issues: {value} after {count} days.": {
+    "one": "Running difference of created and resolved issues: {value} after {count} day.",
+    "other": "Running difference of created and resolved issues: {value} after {count} days."
+  },
+  "Show all {count} commits": {
+    "one": "Show {count} commit",
+    "other": "Show all {count} commits"
+  },
+  "Signed out of {count} other sessions": {
+    "one": "Signed out of {count} other session",
+    "other": "Signed out of {count} other sessions"
+  },
+  "Sprint completed; {n} issues moved": {
+    "one": "Sprint completed; {n} issue moved",
+    "other": "Sprint completed; {n} issues moved"
+  },
+  "Summary of {count} comments": {
+    "one": "Summary of {count} comment",
+    "other": "Summary of {count} comments"
+  },
+  "Team · {count} people": {
+    "one": "Team · {count} person",
+    "other": "Team · {count} people"
+  },
+  "The latest {count} entries": {
+    "one": "The latest {count} entry",
+    "other": "The latest {count} entries"
+  },
+  "Velocity of the last {count} sprints: {average} completed on average.": {
+    "one": "Velocity of the last sprint: {average} completed.",
+    "other": "Velocity of the last {count} sprints: {average} completed on average."
+  },
+  "Your timer has been running for {hours} hours": {
+    "one": "Your timer has been running for {hours} hour",
+    "other": "Your timer has been running for {hours} hours"
+  }
+}
