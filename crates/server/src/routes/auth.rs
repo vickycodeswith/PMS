@@ -20,7 +20,13 @@ pub async fn setup_status(State(state): State<AppState>) -> ApiResult<Json<Value
     let workspace: Option<(String, Value)> =
         sqlx::query_as("SELECT name, settings FROM workspaces ORDER BY created_at LIMIT 1").fetch_optional(&state.db).await?;
     let branding = workspace.as_ref().map(|(name, settings)| json!({"name": name, "favicon": crate::features::favicon_url(settings)}));
-    Ok(Json(json!({ "needsSetup": workspace.is_none(), "mail": state.mailer.enabled(), "branding": branding })))
+    Ok(Json(json!({
+        "needsSetup": workspace.is_none(),
+        "mail": state.mailer.enabled(),
+        "registrationEnabled": state.config.allow_registration,
+        "hrmEnabled": crate::hrm::configured(&state.config),
+        "branding": branding,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -38,6 +44,22 @@ pub struct SetupRequest {
 pub fn validate_password(p: &str) -> ApiResult<()> {
     if p.chars().count() < 8 {
         return Err(ApiError::bad("the password must be at least 8 characters"));
+    }
+    if p.chars().count() > 512 {
+        return Err(ApiError::bad("the password is too long"));
+    }
+    Ok(())
+}
+
+/// Strength rule for new passwords (self-registration and admin-set passwords): at least
+/// eight characters with letters and either digits or symbols.
+pub fn validate_strong_password(p: &str) -> ApiResult<()> {
+    validate_password(p)?;
+    let has_letter = p.chars().any(|c| c.is_alphabetic());
+    let has_digit = p.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = p.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    if !has_letter || !(has_digit || has_symbol) {
+        return Err(ApiError::bad("the password must include letters and numbers or symbols"));
     }
     Ok(())
 }
@@ -71,7 +93,7 @@ pub async fn setup(State(state): State<AppState>, headers: HeaderMap, Json(req):
     let ws = new_id();
     sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, $2)").bind(ws).bind(req.workspace_name.trim()).execute(&mut *tx).await?;
     let uid = new_id();
-    sqlx::query("INSERT INTO users (id, workspace_id, email, name, password_hash, role) VALUES ($1, $2, $3, $4, $5, 'owner')")
+    sqlx::query("INSERT INTO users (id, workspace_id, email, name, password_hash, role, email_verified_at) VALUES ($1, $2, $3, $4, $5, 'owner', now())")
         .bind(uid)
         .bind(ws)
         .bind(&email)
@@ -105,12 +127,16 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(req):
     if !crate::auth::login_allowed(&state, &email).await {
         return Err(ApiError::bad("too many failed attempts, try again in 15 minutes"));
     }
-    let row: Option<(Uuid, Uuid, Option<String>, String)> =
-        sqlx::query_as("SELECT id, workspace_id, password_hash, status FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&state.db).await?;
+    let row: Option<(Uuid, Uuid, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT id, workspace_id, password_hash, status, email_verified_at IS NOT NULL FROM users WHERE lower(email) = $1 ORDER BY created_at LIMIT 1",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
     static DUMMY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
     let dummy = DUMMY.get_or_try_init(|| hash_password("taskcraft-timing-dummy".into())).await?.clone();
     let (ok, user) = match row {
-        Some((id, ws, Some(hash), status)) if status == "active" && crate::sso::passwords_enabled(&state) => {
+        Some((id, ws, Some(hash), status, verified)) if status == "active" && verified && crate::sso::passwords_enabled(&state) => {
             (verify_password(req.password.clone(), hash).await, Some((id, ws)))
         }
         _ => {
@@ -136,6 +162,128 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(req):
             Err(ApiError::Denied("wrong e-mail or password".into()))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterRequest {
+    name: String,
+    email: String,
+    password: String,
+    confirm_password: String,
+}
+
+/// Self-registration: creates a pending account in the workspace and e-mails a verification
+/// link. The account cannot sign in until the e-mail address is verified.
+pub async fn register(State(state): State<AppState>, Json(req): Json<RegisterRequest>) -> ApiResult<(StatusCode, Json<Value>)> {
+    if !state.config.allow_registration {
+        return Err(ApiError::Denied("self-registration is turned off; ask an administrator to add you".into()));
+    }
+    if !crate::sso::passwords_enabled(&state) {
+        return Err(ApiError::bad("password sign-in is turned off; sign in with single sign-on or ask an administrator"));
+    }
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ApiError::bad("your full name is required"));
+    }
+    let email = validate_email(&req.email)?;
+    validate_strong_password(&req.password)?;
+    if req.password != req.confirm_password {
+        return Err(ApiError::bad("the passwords don't match"));
+    }
+    let workspace: Option<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM workspaces ORDER BY created_at LIMIT 1").fetch_optional(&state.db).await?;
+    let (ws, ws_name) = workspace.ok_or_else(|| ApiError::bad("the workspace hasn't been set up yet"))?;
+    let existing: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, status FROM users WHERE workspace_id = $1 AND lower(email) = $2").bind(ws).bind(&email).fetch_optional(&state.db).await?;
+    let (id, emailed) = match existing {
+        Some((uid, status)) if status == "pending" => {
+            let hash = hash_password(req.password.clone()).await?;
+            sqlx::query("UPDATE users SET name = $2, password_hash = $3 WHERE id = $1 AND status = 'pending'")
+                .bind(uid)
+                .bind(name)
+                .bind(hash)
+                .execute(&state.db)
+                .await?;
+            let url = verification_link(&state, uid).await?;
+            let emailed = super::email::send_verification(&state, ws, &email, name, &url).await;
+            (uid, emailed)
+        }
+        Some(_) => return Err(ApiError::Conflict("someone with this e-mail address already has an account".into())),
+        None => {
+            let hash = hash_password(req.password.clone()).await?;
+            let id = new_id();
+            sqlx::query("INSERT INTO users (id, workspace_id, email, name, role, password_hash, status, email_verified_at) VALUES ($1, $2, $3, $4, 'member', $5, 'pending', NULL)")
+                .bind(id)
+                .bind(ws)
+                .bind(&email)
+                .bind(name)
+                .bind(hash)
+                .execute(&state.db)
+                .await
+                .map_err(|e| match ApiError::from(e) {
+                    ApiError::Conflict(_) => ApiError::Conflict("someone with this e-mail address already has an account".into()),
+                    other => other,
+                })?;
+            let url = verification_link(&state, id).await?;
+            let emailed = super::email::send_verification(&state, ws, &email, name, &url).await;
+            (id, emailed)
+        }
+    };
+    audit(&state, ws, Some(id), "auth.registered", Some(email), json!({"workspace": ws_name, "verificationRequired": true})).await;
+    Ok((StatusCode::CREATED, Json(json!({"ok": true, "verificationRequired": true, "emailed": emailed}))))
+}
+
+#[derive(Deserialize)]
+pub struct VerifyEmailRequest {
+    token: String,
+}
+
+/// `POST /api/auth/verify-email` — consumes a verification token and activates the pending account.
+pub async fn verify_email(State(state): State<AppState>, Json(req): Json<VerifyEmailRequest>) -> ApiResult<Json<Value>> {
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.kind = 'verify' AND l.expires_at > now()
+           AND u.id = l.user_id AND u.status = 'pending' RETURNING u.id, u.workspace_id",
+    )
+    .bind(token_hash(&req.token))
+    .fetch_optional(&state.db)
+    .await?;
+    let (id, ws) = row.ok_or_else(|| ApiError::bad("this verification link has expired or was already used"))?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET status = 'active', email_verified_at = now() WHERE id = $1 AND status = 'pending'").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'verify'").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit(&state, ws, Some(id), "auth.email_verified", None, json!({})).await;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct ResendVerificationRequest {
+    email: String,
+}
+
+/// `POST /api/auth/resend-verification` — answers 204 whether or not a pending registration
+/// exists (no enumeration), at most three e-mails per address and hour.
+pub async fn resend_verification(State(state): State<AppState>, Json(req): Json<ResendVerificationRequest>) -> ApiResult<StatusCode> {
+    let Ok(email) = validate_email(&req.email) else { return Ok(StatusCode::NO_CONTENT) };
+    let row: Option<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT id, workspace_id, name FROM users WHERE lower(email) = $1 AND status = 'pending' ORDER BY created_at LIMIT 1")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((id, ws, name)) = row else { return Ok(StatusCode::NO_CONTENT) };
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM mail_outbox WHERE lower(to_address) = lower($1) AND purpose = 'verify' AND created_at > now() - interval '1 hour'",
+    )
+    .bind(&email)
+    .fetch_one(&state.db)
+    .await?;
+    if recent >= 3 {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let url = verification_link(&state, id).await?;
+    super::email::send_verification(&state, ws, &email, &name, &url).await;
+    audit(&state, ws, Some(id), "auth.verification_resent", None, json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
@@ -173,9 +321,23 @@ pub async fn me(
     }
     let (ws_name, settings): (String, Value) =
         sqlx::query_as("SELECT name, settings FROM workspaces WHERE id = $1").bind(user.workspace_id).fetch_one(&state.db).await?;
-    type Profile = (Option<String>, Option<String>, Option<String>, Value, Option<chrono::DateTime<chrono::Utc>>);
-    let (title, locale, timezone, prefs, photo_at): Profile =
-        sqlx::query_as("SELECT title, locale, timezone, preferences, photo_at FROM users WHERE id = $1").bind(user.id).fetch_one(&state.db).await?;
+    type Profile = (Option<String>, Option<String>, Option<String>, Value, Option<chrono::DateTime<chrono::Utc>>, bool, bool);
+    let (title, locale, timezone, prefs, photo_at, must_change_password, verified): Profile =
+        sqlx::query_as("SELECT title, locale, timezone, preferences, photo_at, must_change_password, email_verified_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(user.id)
+            .fetch_one(&state.db)
+            .await?;
+    let employee_company_grant: bool =
+        sqlx::query_scalar("SELECT COALESCE((SELECT can_create_company_meetings FROM employees WHERE user_id = $1 AND workspace_id = $2), false)")
+            .bind(user.id)
+            .bind(user.workspace_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(false);
+    let meeting_policy = &settings["meetings"];
+    let can_create_company_meetings =
+        user.is_admin() || (!user.is_guest() && (meeting_policy["allowMemberCompanyMeetings"].as_bool().unwrap_or(true) || employee_company_grant));
+    let can_create_project_meetings = user.is_admin() || (!user.is_guest() && meeting_policy["allowMemberProjectMeetings"].as_bool().unwrap_or(true));
     let wiki = crate::wikicraft::conn(&state, &user).await;
     let mut prefs = prefs;
     let personal_wiki = prefs.get("wikicraftToken").and_then(|v| v.as_str()).is_some_and(|t| !t.is_empty());
@@ -189,6 +351,10 @@ pub async fn me(
         "canCreateProjects": super::projects::can_create_projects(&user, &settings),
         "adminOnlyProjectCreation": settings["adminOnlyProjectCreation"] == json!(true),
         "profile": {"title": title, "locale": locale, "timezone": timezone},
+        "mustChangePassword": must_change_password,
+        "emailVerified": verified,
+        "canCreateCompanyMeetings": can_create_company_meetings,
+        "canCreateProjectMeetings": can_create_project_meetings,
         "preferences": prefs,
         "workspace": {
             "id": user.workspace_id, "name": ws_name,
@@ -197,6 +363,7 @@ pub async fn me(
             "uploads": settings["uploads"],
             "timer": {"rounding": crate::timers::settings(&settings).0, "reminderHours": crate::timers::settings(&settings).1},
             "timeZone": settings["timeZone"], "dateFormat": settings["dateFormat"],
+            "meetings": settings["meetings"],
             // time: the currency of rates, and the day up to which time is closed (billed)
             "currency": settings["currency"], "timeClosedUntil": settings["timeClosedUntil"],
             "announcement": crate::features::announcement(&settings),
@@ -265,7 +432,7 @@ pub async fn change_password(
     if !crate::sso::passwords_enabled(&state) {
         return Err(ApiError::bad("password sign-in is turned off; use single sign-on"));
     }
-    validate_password(&req.new_password)?;
+    validate_strong_password(&req.new_password)?;
     let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&state.db).await?;
     let key = format!("password:{}", user.id);
     if !crate::auth::login_allowed(&state, &key).await {
@@ -279,7 +446,7 @@ pub async fn change_password(
         return Err(ApiError::Denied("the current password isn't right".into()));
     }
     let new_hash = hash_password(req.new_password).await?;
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(user.id).bind(new_hash).execute(&state.db).await?;
+    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1").bind(user.id).bind(new_hash).execute(&state.db).await?;
     // other sessions end
     if let Some(t) = session_token(&headers) {
         sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2").bind(user.id).bind(token_hash(t)).execute(&state.db).await?;
@@ -394,27 +561,43 @@ pub async fn user_link_valid(state: &AppState, user: Uuid, kind: &str, hours: i3
     Ok(format!("{}/welcome?token={token}", state.config.base()))
 }
 
+/// Creates a 24-hour e-mail verification link, replacing any earlier verification link.
+pub async fn verification_link(state: &AppState, user: Uuid) -> ApiResult<String> {
+    let token = random_token();
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'verify'").bind(user).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO user_links (token_hash, user_id, kind, expires_at) VALUES ($1, $2, 'verify', now() + interval '24 hours')")
+        .bind(token_hash(&token))
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(format!("{}/verify-email?token={token}", state.config.base()))
+}
+
 #[derive(Deserialize)]
 pub struct LinkQuery {
     token: String,
 }
 
 pub async fn link_info(State(state): State<AppState>, Query(q): Query<LinkQuery>) -> ApiResult<Json<Value>> {
-    let row: Option<(String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT l.kind, u.name, u.email, w.name FROM user_links l JOIN users u ON u.id = l.user_id JOIN workspaces w ON w.id = u.workspace_id
-          WHERE l.token_hash = $1 AND l.expires_at > now() AND u.status <> 'deactivated'",
+    let row: Option<(String, String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT l.kind, u.name, u.email, w.name, u.role FROM user_links l JOIN users u ON u.id = l.user_id JOIN workspaces w ON w.id = u.workspace_id
+          WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now() AND u.status <> 'deactivated'",
     )
     .bind(token_hash(&q.token))
     .fetch_optional(&state.db)
     .await?;
-    let (kind, name, email, ws) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
-    Ok(Json(json!({"kind": kind, "name": name, "email": email, "workspace": ws})))
+    let (kind, name, email, ws, role) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
+    Ok(Json(json!({"kind": kind, "name": name, "email": email, "workspace": ws, "role": role})))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkAccept {
     token: String,
     password: String,
+    confirm_password: Option<String>,
     name: Option<String>,
 }
 
@@ -424,8 +607,14 @@ pub async fn link_accept(State(state): State<AppState>, headers: HeaderMap, Json
         return Err(ApiError::bad("password sign-in is turned off; sign in with single sign-on instead"));
     }
     validate_password(&req.password)?;
+    if let Some(confirm) = req.confirm_password.as_deref()
+        && confirm != req.password
+    {
+        return Err(ApiError::bad("the passwords don't match"));
+    }
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.expires_at > now() AND u.id = l.user_id AND u.status <> 'deactivated'
+        "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now()
+           AND u.id = l.user_id AND u.status <> 'deactivated'
          RETURNING u.id, u.workspace_id",
     )
     .bind(token_hash(&req.token))
@@ -433,7 +622,7 @@ pub async fn link_accept(State(state): State<AppState>, headers: HeaderMap, Json
     .await?;
     let (uid, ws) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
     let hash = hash_password(req.password).await?;
-    sqlx::query("UPDATE users SET password_hash = $2, status = 'active', name = COALESCE(NULLIF($3, ''), name) WHERE id = $1")
+    sqlx::query("UPDATE users SET password_hash = $2, status = 'active', name = COALESCE(NULLIF($3, ''), name), email_verified_at = COALESCE(email_verified_at, now()), must_change_password = false WHERE id = $1")
         .bind(uid)
         .bind(hash)
         .bind(req.name.as_deref().map(str::trim).unwrap_or(""))

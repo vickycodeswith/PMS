@@ -2,7 +2,7 @@ import { t } from './i18n'
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Bot, X } from 'lucide-react'
+import { Bot, Eye, EyeOff, X } from 'lucide-react'
 import { api, initials, shortDate, userColor, type Category, type Feature, type Me, type Person, type Project, type ProjectSummary } from './api'
 
 export function useMe() {
@@ -13,7 +13,7 @@ export function useMe() {
 export function useSetup() {
   return useQuery({
     queryKey: ['setup'],
-    queryFn: () => api.get<{ needsSetup: boolean; mail?: boolean; branding?: { name: string; favicon: string } | null }>('/setup'),
+    queryFn: () => api.get<{ needsSetup: boolean; mail?: boolean; registrationEnabled?: boolean; hrmEnabled?: boolean; branding?: { name: string; favicon: string } | null }>('/setup'),
   })
 }
 
@@ -73,7 +73,7 @@ export function Logo({ name, src }: { name?: string; src?: string }) {
           <rect x="20" y="8" width="5" height="7" rx="1.5" fill="#fff" opacity=".7" />
         </svg>
       )}
-      <span className="logo-text">{name ?? 'TaskCraft'}</span>
+      <span className="logo-text">{name ?? 'PMS'}</span>
     </span>
   )
 }
@@ -101,6 +101,71 @@ function photoOf(people: Person[] | undefined, id: string | undefined): string |
 }
 
 /** A person's photo, else their initials on their colour. */
+
+/** A password field with a show/hide toggle (use on every password form). */
+export function PasswordInput({
+  id,
+  name,
+  value,
+  onChange,
+  autoComplete,
+  required,
+  minLength,
+  autoFocus,
+  placeholder,
+  className,
+  disabled,
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
+}: {
+  id?: string
+  name?: string
+  value?: string
+  onChange?: (value: string) => void
+  autoComplete?: string
+  required?: boolean
+  minLength?: number
+  autoFocus?: boolean
+  placeholder?: string
+  className?: string
+  disabled?: boolean
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
+}) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <span className="password-wrap">
+      <input
+        id={id}
+        name={name}
+        type={visible ? 'text' : 'password'}
+        className={`input password-input ${className ?? ''}`}
+        value={value}
+        onChange={onChange ? (e) => onChange(e.target.value) : undefined}
+        autoComplete={autoComplete}
+        required={required}
+        minLength={minLength}
+        autoFocus={autoFocus}
+        placeholder={placeholder}
+        disabled={disabled}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
+      />
+      <button
+        type="button"
+        className="password-toggle"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? t('Hide password') : t('Show password')}
+        aria-pressed={visible}
+        title={visible ? t('Hide password') : t('Show password')}
+        tabIndex={0}
+      >
+        {visible ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
+      </button>
+    </span>
+  )
+}
+
 export function Avatar({ name, id, size = 24, decorative, photo }: { name: string; id?: string; size?: number; decorative?: boolean; photo?: string | null }) {
   const people = usePeople()
   const src = photo !== undefined ? photo : photoOf(people.data, id)
@@ -395,6 +460,16 @@ export function Loading() {
 export function ErrorBox({ error }: { error: unknown }) {
   const msg = error instanceof Error ? error.message : String(error)
   return <div className="card error-text">{msg}</div>
+}
+
+export function StatCard({ value, label, tone, subtitle }: { value: string | number; label: string; tone?: 'success' | 'warning' | 'danger'; subtitle?: string }) {
+  return (
+    <div className={`stat-card${tone ? ` stat-card-${tone}` : ''}`}>
+      <div className="stat-card-value">{value}</div>
+      <div className="stat-card-label">{label}</div>
+      {subtitle && <div className="stat-card-subtitle">{subtitle}</div>}
+    </div>
+  )
 }
 
 export function Empty({ icon, title, children }: { icon?: ReactNode; title: string; children?: ReactNode }) {

@@ -39,7 +39,7 @@ pub struct RelyingParty {
 }
 
 impl RelyingParty {
-    /// From TaskCraft's base URL (`https://tasks.example.com:8443/…` → id `tasks.example.com`,
+    /// From PMS's base URL (`https://tasks.example.com:8443/…` → id `tasks.example.com`,
     /// origin `https://tasks.example.com:8443`).
     pub fn from_base_url(base: &str) -> anyhow::Result<Self> {
         let (scheme, rest) = base.trim().split_once("://").ok_or_else(|| anyhow::anyhow!("base URL without a scheme: {base}"))?;

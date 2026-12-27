@@ -77,6 +77,6 @@ async fn backup_and_restore_into_another_instance() {
     tar.append_data(&mut h, "manifest.json", json.as_slice()).unwrap();
     tar.into_inner().unwrap().finish().unwrap().flush().unwrap();
     let err = taskcraft::backup::restore(&other.state.config, &newer, true).await.unwrap_err();
-    assert!(err.to_string().contains("newer TaskCraft"), "{err}");
+    assert!(err.to_string().contains("newer PMS"), "{err}");
     assert_eq!(get(&c3, other.url("/search?q=order%20by%20key&limit=500")).await["total"], issues_before, "nothing was touched");
 }

@@ -101,7 +101,7 @@ pub fn otpauth_uri(account: &str, secret: &str) -> String {
     let enc = |s: &str| {
         s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.@".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()
     };
-    format!("otpauth://totp/TaskCraft:{}?secret={secret}&issuer=TaskCraft&algorithm=SHA1&digits={DIGITS}&period={STEP}", enc(account))
+    format!("otpauth://totp/PMS:{}?secret={secret}&issuer=PMS&algorithm=SHA1&digits={DIGITS}&period={STEP}", enc(account))
 }
 
 pub fn qr_svg(data: &str) -> anyhow::Result<String> {
@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn otpauth_uri_and_qr() {
         let uri = otpauth_uri("mia ramos@example.com", "ABC");
-        assert_eq!(uri, "otpauth://totp/TaskCraft:mia%20ramos@example.com?secret=ABC&issuer=TaskCraft&algorithm=SHA1&digits=6&period=30");
+        assert_eq!(uri, "otpauth://totp/PMS:mia%20ramos@example.com?secret=ABC&issuer=PMS&algorithm=SHA1&digits=6&period=30");
         assert!(qr_svg(&uri).unwrap().contains("<svg"));
     }
 

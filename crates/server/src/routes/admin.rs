@@ -29,6 +29,9 @@ pub async fn put_workspace(State(state): State<AppState>, CurrentUser(user): Cur
     if let Some(t) = req.get("timer") {
         settings["timer"] = crate::timers::check_settings(t)?;
     }
+    if let Some(m) = req.get("meetings") {
+        settings["meetings"] = super::meetings::check_settings(m)?;
+    }
     crate::features::check(&req, &mut settings)?;
     for k in ["accentColor", "defaultLanguage", "weekStart"] {
         if let Some(v) = req.get(k) {

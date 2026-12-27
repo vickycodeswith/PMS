@@ -1,7 +1,7 @@
 //! Reading a mailbox over IMAP (`TASKCRAFT_IMAP_URL`): unread messages go through
 //! [`super::receive`] and are then marked read (or moved to `?move=Folder`). Messages whose
 //! handling failed for a passing reason stay unread and are tried again next time. Use a
-//! mailbox only TaskCraft reads: messages someone else marks read are not picked up.
+//! mailbox only PMS reads: messages someone else marks read are not picked up.
 
 use std::sync::Arc;
 use std::time::Duration;

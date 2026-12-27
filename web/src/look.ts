@@ -6,7 +6,7 @@ type Rgb = [number, number, number]
 
 const WHITE: Rgb = [255, 255, 255]
 const BLACK: Rgb = [0, 0, 0]
-const DARK_BG: Rgb = [0x15, 0x17, 0x1c]
+const DARK_BG: Rgb = [0x11, 0x1a, 0x1d]
 
 function parse(hex: string): Rgb | null {
   const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim())
@@ -65,7 +65,7 @@ export function accentCss(color: string): string | null {
     `@media (prefers-color-scheme: dark) { :root:not([data-theme]) { ${D} } }`,
     `:root[data-theme='dark'] { ${D} }`,
     // the system's "more contrast" setting keeps the high-contrast colours
-    `@media (prefers-contrast: more) and (prefers-color-scheme: light) { :root:not([data-theme]) { --accent: #2b1db0; --accent-soft: #e2e2ff; --accent-text: #1b127a; --bg-active: #dcdcff; --on-accent: #ffffff; } }`,
+    `@media (prefers-contrast: more) and (prefers-color-scheme: light) { :root:not([data-theme]) { --accent: #0b2e33; --accent-soft: #c9f1e8; --accent-text: #0b2e33; --bg-active: #c9f1e8; --on-accent: #ffffff; } }`,
   ].join('\n')
 }
 

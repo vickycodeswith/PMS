@@ -61,6 +61,7 @@ pub async fn spawn_with(tweak: impl FnOnce(&mut Config)) -> TestApp {
         max_upload_mb: 16,
         secure_cookies: false,
         session_days: 30,
+        allow_registration: true,
         session_idle_minutes: 0,
         clamav_address: None,
         ai_provider: None,
@@ -78,8 +79,10 @@ pub async fn spawn_with(tweak: impl FnOnce(&mut Config)) -> TestApp {
         wikicraft_token: None,
         sso: Default::default(),
         smtp_url: None,
-        mail_from: "TaskCraft <taskcraft@localhost>".into(),
+        mail_from: "PMS <taskcraft@localhost>".into(),
         mail_in: Default::default(),
+        hrm_url: None,
+        hrm_token: None,
     };
     tweak(&mut config);
     // a busy shared Postgres (many test databases migrating at once) can time out a pool: retry
@@ -168,6 +171,8 @@ impl TestApp {
         let c = client();
         let r = c.post(self.url("/auth/login")).json(&json!({"email": email, "password": "password123"})).send().await.unwrap();
         assert_eq!(r.status(), 200);
+        // admin-set passwords in fixtures start ready to use (production forces the change)
+        sqlx::query("UPDATE users SET must_change_password = false WHERE lower(email) = lower($1)").bind(email).execute(&self.state.db).await.unwrap();
         (c, id)
     }
 }

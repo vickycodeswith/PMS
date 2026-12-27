@@ -1,4 +1,4 @@
-//! Outgoing e-mail over SMTP (`TASKCRAFT_SMTP_URL`): invitations, password resets and
+//! Outgoing e-mail over SMTP (`_PROTECT_TASKCRAFT_SMTP_URL_`): invitations, password resets and
 //! notification e-mails.
 //!
 //! Mails go into the `mail_outbox` table and a worker on every replica sends them (rows are
@@ -45,7 +45,7 @@ const NOTIFY_LOCK: i64 = 0x7463_6d61_696c_0001;
 
 // ---- SMTP ------------------------------------------------------------------------------------
 
-/// Where mail goes, read from `TASKCRAFT_SMTP_URL` like the transport reads it (shown to admins;
+/// Where mail goes, read from `_PROTECT_TASKCRAFT_SMTP_URL_` like the transport reads it (shown to admins;
 /// never the password).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmtpTarget {
@@ -94,15 +94,15 @@ pub struct Mailer {
 }
 
 impl Mailer {
-    /// Without `TASKCRAFT_SMTP_URL` the mailer is disabled (nothing is queued or sent).
+    /// Without `_PROTECT_TASKCRAFT_SMTP_URL_` the mailer is disabled (nothing is queued or sent).
     pub fn new(config: &Config) -> anyhow::Result<Self> {
-        let from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_MAIL_FROM {:?}: {e}", config.mail_from))?;
+        let from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_MAIL_FROM_ {:?}: {e}", config.mail_from))?;
         let Some(url) = config.smtp_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
             return Ok(Self { transport: None, target: None, from });
         };
-        let target = parse_smtp_url(url).map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?;
+        let target = parse_smtp_url(url).map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_SMTP_URL_: {e}"))?;
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
-            .map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?
+            .map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_SMTP_URL_: {e}"))?
             .timeout(Some(Duration::from_secs(20)))
             .build();
         Ok(Self { transport: Some(transport), target: Some(target), from })
@@ -148,7 +148,7 @@ impl Mailer {
 
     /// Sends right away, with threading and reply headers.
     pub async fn send_with(&self, to: &str, subject: &str, text: &str, html: Option<&str>, h: &Headers) -> anyhow::Result<()> {
-        let transport = self.transport.as_ref().ok_or_else(|| anyhow::anyhow!("e-mail is not configured (TASKCRAFT_SMTP_URL)"))?;
+        let transport = self.transport.as_ref().ok_or_else(|| anyhow::anyhow!("e-mail is not configured (_PROTECT_TASKCRAFT_SMTP_URL_)"))?;
         let to: Mailbox = to.parse().map_err(|e| anyhow::anyhow!("invalid recipient {to:?}: {e}"))?;
         let from = match h.from_name.as_deref().map(header_text).filter(|n| !n.is_empty()) {
             Some(name) => Mailbox::new(Some(name), self.from.email.clone()),
@@ -199,7 +199,7 @@ pub struct Headers {
     /// where replies go (a project's inbound address)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    /// shown as the sender's name instead of TASKCRAFT_MAIL_FROM's (e.g. the project's name)
+    /// shown as the sender's name instead of _PROTECT_TASKCRAFT_MAIL_FROM_'s (e.g. the project's name)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_name: Option<String>,
     /// RFC 3834 `Auto-Submitted`: `auto-generated` (notifications) or `auto-replied`
@@ -564,7 +564,7 @@ pub fn layout(title: &str, body: &str, footer: &str) -> String {
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{t}</title></head>\
          <body style=\"margin:0;padding:0;background:#f5f6f8;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2328;font-size:15px\">\
          <div style=\"max-width:600px;margin:0 auto;padding:24px 16px\">\
-         <div style=\"font-weight:700;font-size:17px;margin:0 0 16px\"><span style=\"display:inline-block;width:22px;height:22px;border-radius:6px;background:{ACCENT};color:#fff;text-align:center;line-height:22px;font-size:13px;margin-right:8px;vertical-align:middle\">T</span>TaskCraft</div>\
+         <div style=\"font-weight:700;font-size:17px;margin:0 0 16px\"><span style=\"display:inline-block;width:22px;height:22px;border-radius:6px;background:{ACCENT};color:#fff;text-align:center;line-height:22px;font-size:13px;margin-right:8px;vertical-align:middle\">T</span>PMS</div>\
          <div style=\"background:#ffffff;border:1px solid #e3e5e8;border-radius:10px;padding:24px;line-height:1.55\">{body}</div>\
          <p style=\"color:#6b7280;font-size:12px;line-height:1.5;margin:16px 4px 0\">{footer}</p>\
          </div></body></html>",
@@ -595,11 +595,11 @@ pub fn action_mail(l: &str, greeting: &str, intro: &str, button: &str, url: &str
 /// The invitation for someone an admin added: (subject, text, html).
 pub fn invitation_mail(l: &str, inviter: &str, workspace: &str, name: &str, url: &str) -> (String, String, String) {
     let args = [("inviter", inviter), ("workspace", workspace), ("name", name)];
-    let subject = tr(l, "{inviter} invited you to {workspace} on TaskCraft", &args);
+    let subject = tr(l, "{inviter} invited you to {workspace} on PMS", &args);
     let (text, html) = action_mail(
         l,
         &tr(l, "Hi {name},", &args),
-        &tr(l, "{inviter} invited you to join {workspace} on TaskCraft, where your team plans and tracks its work. Choose a password to get started.", &args),
+        &tr(l, "{inviter} invited you to join {workspace} on PMS, where your team plans and tracks its work. Choose a password to get started.", &args),
         &tr(l, "Accept the invitation", &[]),
         url,
         &tr(l, "The link works once and expires in 7 days.", &[]),
@@ -612,17 +612,32 @@ pub fn invitation_mail(l: &str, inviter: &str, workspace: &str, name: &str, url:
 pub fn reset_mail(l: &str, name: &str, email: &str, url: &str, by_admin: Option<&str>) -> (String, String, String) {
     let (subject, intro, outro) = match by_admin {
         None => (
-            tr(l, "Reset your TaskCraft password", &[]),
-            tr(l, "Someone (hopefully you) asked to reset the password of your TaskCraft account {email}.", &[("email", email)]),
+            tr(l, "Reset your PMS password", &[]),
+            tr(l, "Someone (hopefully you) asked to reset the password of your PMS account {email}.", &[("email", email)]),
             tr(l, "The link works once and expires in an hour. If you didn't ask for this, ignore this e-mail: your password stays the same.", &[]),
         ),
         Some(admin) => (
-            tr(l, "Choose a new TaskCraft password", &[]),
-            tr(l, "{admin} sent you a link to choose a new password for your TaskCraft account {email}.", &[("admin", admin), ("email", email)]),
+            tr(l, "Choose a new PMS password", &[]),
+            tr(l, "{admin} sent you a link to choose a new password for your PMS account {email}.", &[("admin", admin), ("email", email)]),
             tr(l, "The link works once and expires in 7 days. Choosing a new password signs you out on your other devices.", &[]),
         ),
     };
     let (text, html) = action_mail(l, &tr(l, "Hi {name},", &[("name", name)]), &intro, &tr(l, "Choose a new password", &[]), url, &outro);
+    (subject, text, html)
+}
+
+/// Verifies the e-mail address of a new registration: (subject, text, html).
+pub fn verification_mail(l: &str, workspace: &str, name: &str, url: &str) -> (String, String, String) {
+    let args = [("workspace", workspace), ("name", name)];
+    let subject = tr(l, "Verify your e-mail address for {workspace}", &args);
+    let (text, html) = action_mail(
+        l,
+        &tr(l, "Hi {name},", &args),
+        &tr(l, "Confirm your e-mail address to finish creating your {workspace} account on PMS.", &args),
+        &tr(l, "Verify e-mail address", &[]),
+        url,
+        &tr(l, "The link works once and expires in 24 hours. If you didn't sign up, ignore this e-mail.", &[]),
+    );
     (subject, text, html)
 }
 
@@ -640,7 +655,7 @@ pub fn subscription_mail(l: &str, base: &str, name: &str, filter: &str, view: Uu
     };
     let more = (total > issues.len() as i64).then(|| tr(l, "and {n} more", &[("n", &(total - issues.len() as i64).to_string())]));
     let open = tr(l, "Open the filter", &[]);
-    let why = tr(l, "You subscribed to this filter in TaskCraft. Change or stop it on the filter's page.", &[]);
+    let why = tr(l, "You subscribed to this filter in PMS. Change or stop it on the filter's page.", &[]);
     let line = |s: &crate::issues::Summary| {
         let who = s.assignee.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| tr(l, "unassigned", &[]));
         format!("{} · {} · {}", s.status.name, s.priority, who)
@@ -750,7 +765,7 @@ pub fn notification_mail(l: &str, base: &str, cadence: Cadence, name: &str, work
     let n_updates = |n: usize| if n == 1 { tr(l, "1 update", &[]) } else { tr(l, "{n} updates", &[("n", &n.to_string())]) };
     let n_issues = |n: usize| if n == 1 { tr(l, "1 issue", &[]) } else { tr(l, "{n} issues", &[("n", &n.to_string())]) };
     let subject = match cadence {
-        Cadence::Digest => tr(l, "TaskCraft daily summary: {updates} on {issues}", &[("updates", &n_updates(updates)), ("issues", &n_issues(issues.len()))]),
+        Cadence::Digest => tr(l, "PMS daily summary: {updates} on {issues}", &[("updates", &n_updates(updates)), ("issues", &n_issues(issues.len()))]),
         Cadence::Instant if issues.len() == 1 => {
             let i = &issues[0];
             let what = if updates == 1 { i.items[0].line.clone() } else { n_updates(updates) };
@@ -768,8 +783,8 @@ pub fn notification_mail(l: &str, base: &str, cadence: Cadence, name: &str, work
     };
     let settings = format!("{base}/settings#notifications");
     let why = match cadence {
-        Cadence::Digest => tr(l, "You get a daily summary of your TaskCraft notifications.", &[]),
-        Cadence::Instant => tr(l, "You get an e-mail for each TaskCraft notification you haven't seen in the app.", &[]),
+        Cadence::Digest => tr(l, "You get a daily summary of your PMS notifications.", &[]),
+        Cadence::Instant => tr(l, "You get an e-mail for each PMS notification you haven't seen in the app.", &[]),
     };
     let change = tr(l, "Change this or turn e-mails off", &[]);
     let hi = tr(l, "Hi {name},", &[("name", name)]);
@@ -843,11 +858,11 @@ mod tests {
             #[command(flatten)]
             config: Config,
         }
-        let mut config = <Cli as clap::Parser>::parse_from(["taskcraft", "--mail-from", "TaskCraft <taskcraft@localhost>"]).config;
+        let mut config = <Cli as clap::Parser>::parse_from(["taskcraft", "--mail-from", "PMS <pms@localhost>"]).config;
         config.smtp_url = None;
         let m = Mailer::new(&config).unwrap();
         assert!(!m.enabled());
-        assert_eq!(m.from_address(), "TaskCraft <taskcraft@localhost>");
+        assert_eq!(m.from_address(), "PMS <pms@localhost>");
         config.smtp_url = Some("smtp://user:pw@mail.example.com:587?tls=required".into());
         let m = Mailer::new(&config).unwrap();
         assert!(m.enabled());
@@ -870,16 +885,16 @@ mod tests {
     #[test]
     fn action_mails() {
         let (subject, text, html) = invitation_mail("en", "Olivia <Owner>", "Acme & Co", "Max", "http://tc.test/welcome?token=a&b");
-        assert_eq!(subject, "Olivia <Owner> invited you to Acme & Co on TaskCraft");
+        assert_eq!(subject, "Olivia <Owner> invited you to Acme & Co on PMS");
         assert!(text.contains("Hi Max,") && text.contains("http://tc.test/welcome?token=a&b"), "{text}");
         assert!(html.contains("Olivia &lt;Owner&gt; invited you to join Acme &amp; Co"), "{html}");
         assert!(html.contains("href=\"http://tc.test/welcome?token=a&amp;b\""));
         assert!(!html.contains("<Owner>"));
         let (subject, text, _) = reset_mail("en", "Max", "max@example.com", "http://tc.test/welcome?token=r", None);
-        assert_eq!(subject, "Reset your TaskCraft password");
+        assert_eq!(subject, "Reset your PMS password");
         assert!(text.contains("expires in an hour") && text.contains("max@example.com"));
         let (subject, text, _) = reset_mail("en", "Max", "max@example.com", "http://tc.test/welcome?token=r", Some("Olivia"));
-        assert_eq!(subject, "Choose a new TaskCraft password");
+        assert_eq!(subject, "Choose a new PMS password");
         assert!(text.contains("Olivia sent you a link"));
     }
 
@@ -921,12 +936,12 @@ mod tests {
 
         // the digest lists everything grouped by issue, with times
         let (subject, text, html) = notification_mail("en", "http://tc.test", Cadence::Digest, "Max", "Acme", &several);
-        assert_eq!(subject, "TaskCraft daily summary: 3 updates on 2 issues");
+        assert_eq!(subject, "PMS daily summary: 3 updates on 2 issues");
         assert!(text.contains("Here's what happened on your issues in Acme."));
         let (a, b) = (text.find("[WEB-12] Login").unwrap(), text.find("[WEB-14] Signup").unwrap());
         assert!(a < b && text[a..b].contains("  • a (Mon 14:05)\n  • b (Mon 14:05)"), "{text}");
         assert!(html.contains("Open WEB-14"));
         let single = [issue("WEB-1", "x", vec![update("a", None)])];
-        assert_eq!(notification_mail("en", "http://tc.test", Cadence::Digest, "Max", "Acme", &single).0, "TaskCraft daily summary: 1 update on 1 issue");
+        assert_eq!(notification_mail("en", "http://tc.test", Cadence::Digest, "Max", "Acme", &single).0, "PMS daily summary: 1 update on 1 issue");
     }
 }

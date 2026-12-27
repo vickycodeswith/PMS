@@ -20,7 +20,7 @@ pub struct Attachment {
     pub data: Vec<u8>,
 }
 
-/// A received e-mail, as far as TaskCraft cares.
+/// A received e-mail, as far as PMS cares.
 #[derive(Debug, Clone, Default)]
 pub struct Inbound {
     /// Message-ID without angle brackets
@@ -113,7 +113,7 @@ pub fn subject_keys(subject: &str) -> Vec<(String, i32)> {
     out
 }
 
-/// Issues named by Message-IDs TaskCraft gave its e-mails (`tc.<issue>…@…`).
+/// Issues named by Message-IDs PMS gave its e-mails (`tc.<issue>…@…`).
 pub fn issue_ids(references: &[String]) -> Vec<Uuid> {
     let mut out = Vec::new();
     for r in references {

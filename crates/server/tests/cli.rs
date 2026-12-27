@@ -235,6 +235,6 @@ async fn sign_in_through_the_browser_and_everyday_commands() {
     assert!(sh.ok(&["logout"]).await.starts_with("Signed out of default."));
     assert!(sh.tc(&["whoami"]).await.unwrap_err().contains("not signed in"));
     // help and usage come from the client itself
-    assert!(sh.tc(&["--help"]).await.unwrap_err().contains("TaskCraft from the command line"));
+    assert!(sh.tc(&["--help"]).await.unwrap_err().contains("PMS from the command line"));
     assert!(sh.tc(&["issue", "frobnicate"]).await.is_err());
 }

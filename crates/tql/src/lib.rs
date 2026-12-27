@@ -1,4 +1,4 @@
-//! TQL, the TaskCraft query language.
+//! TQL, the PMS query language.
 //!
 //! ```text
 //! project = WEB and status in ("To do", "In progress") and assignee = me() order by rank

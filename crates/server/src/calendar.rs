@@ -227,7 +227,7 @@ pub async fn search_ics(
     let query = q.get("q").cloned().unwrap_or_default();
     let project = q.get("project").map(String::as_str);
     let issues = due_issues(&state, &user, &query, project).await?;
-    let name = project.map(|p| format!("{p} due dates")).unwrap_or_else(|| "TaskCraft due dates".into());
+    let name = project.map(|p| format!("{p} due dates")).unwrap_or_else(|| "PMS due dates".into());
     Ok(ics(&name, render(&name, &issue_events(&state, &issues))))
 }
 

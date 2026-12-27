@@ -140,7 +140,7 @@ impl Http {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
-            .user_agent(concat!("TaskCraft-Import/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("PMS-Import/", env!("CARGO_PKG_VERSION")))
             .build()?;
         let auth = match auth {
             Some((name, value)) if !value.trim().is_empty() => {

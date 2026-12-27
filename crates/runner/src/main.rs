@@ -8,7 +8,7 @@ use taskcraft_runner::Runner;
 #[command(
     name = "taskcraft-runner",
     version,
-    about = "Runs TaskCraft's AI coding agents: claims a run, works on a checkout of the repository, hands the result back"
+    about = "Runs PMS's AI coding agents: claims a run, works on a checkout of the repository, hands the result back"
 )]
 struct Cli {
     /// Where the runner keeps its server and token (default: ~/.config/taskcraft/runner.json)
@@ -20,7 +20,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Register with a TaskCraft server, using the one-time token from Administration → Agents
+    /// Register with a PMS server, using the one-time token from Administration → Agents
     Register {
         /// The server's address, e.g. https://tasks.example.com
         #[arg(long)]

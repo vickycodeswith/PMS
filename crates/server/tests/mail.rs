@@ -246,12 +246,12 @@ async fn invitations_password_reset_and_admin_test_mail() {
     // admin: status and a test e-mail (sent right away)
     let status = get(&owner, app.url("/admin/mail")).await;
     assert_eq!(status["enabled"], true);
-    assert_eq!(status["from"], "TaskCraft <taskcraft@localhost>");
+    assert_eq!(status["from"], "PMS <taskcraft@localhost>");
     assert!(status["server"].as_str().unwrap().contains("(unencrypted)"), "{status}");
     let r = post(&owner, app.url("/admin/mail/test"), json!({})).await;
     assert_eq!(r["to"], "owner@example.com");
-    let m = sink.wait("owner@example.com", "TaskCraft test e-mail").await;
-    assert!(m.text.contains("E-mail from TaskCraft works") && m.html.contains("E-mail from TaskCraft works"), "{m:?}");
+    let m = sink.wait("owner@example.com", "PMS test e-mail").await;
+    assert!(m.text.contains("E-mail from PMS works") && m.html.contains("E-mail from PMS works"), "{m:?}");
     let (member, _) = app.user(&owner, "Max Member", "max@example.com", "member").await;
     assert_eq!(send(&member, Method::POST, app.url("/admin/mail/test"), json!({})).await.0, 403);
     assert_eq!(send(&member, Method::GET, app.url("/admin/mail"), json!(null)).await.0, 403);
@@ -261,7 +261,7 @@ async fn invitations_password_reset_and_admin_test_mail() {
     assert_eq!(inv["emailed"], true);
     let invite_url = inv["inviteUrl"].as_str().unwrap().to_string();
     let m = sink.wait("ivy@example.com", "invited you").await;
-    assert_eq!(m.subject, "Olivia Owner invited you to Acme on TaskCraft");
+    assert_eq!(m.subject, "Olivia Owner invited you to Acme on PMS");
     assert!(m.text.contains("Hi Ivy <Invitee>,") && m.text.contains(&invite_url), "{}", m.text);
     assert!(m.html.contains("Hi Ivy &lt;Invitee&gt;,") && !m.html.contains("<Invitee>"), "{}", m.html);
     assert!(m.html.contains(&format!("href=\"{invite_url}\"")), "{}", m.html);
@@ -281,7 +281,7 @@ async fn invitations_password_reset_and_admin_test_mail() {
     assert_eq!(send(&anon, Method::POST, app.url("/auth/forgot"), json!({"email": "not an address"})).await.0, 204);
     assert_eq!(send(&anon, Method::POST, app.url("/auth/forgot"), json!({"email": " IVY@example.com "})).await.0, 204);
     taskcraft::mail::drain(&app.state).await.unwrap();
-    let m = sink.wait("ivy@example.com", "Reset your TaskCraft password").await;
+    let m = sink.wait("ivy@example.com", "Reset your PMS password").await;
     assert!(m.text.contains("Hi Ivy Invitee,") && m.text.contains("expires in an hour"), "{}", m.text);
     let token = token_in(&m.text);
     let expires: bool =
@@ -300,7 +300,7 @@ async fn invitations_password_reset_and_admin_test_mail() {
         assert_eq!(send(&anon, Method::POST, app.url("/auth/forgot"), json!({"email": "ivy@example.com"})).await.0, 204);
     }
     taskcraft::mail::drain(&app.state).await.unwrap();
-    let resets = || sink.to("ivy@example.com").iter().filter(|m| m.subject == "Reset your TaskCraft password").count();
+    let resets = || sink.to("ivy@example.com").iter().filter(|m| m.subject == "Reset your PMS password").count();
     for _ in 0..50 {
         if resets() >= 3 {
             break;
@@ -318,7 +318,7 @@ async fn invitations_password_reset_and_admin_test_mail() {
     let r = post(&owner, app.url(&format!("/users/{ivy_id}/link")), json!({})).await;
     assert_eq!(r["emailed"], true);
     taskcraft::mail::drain(&app.state).await.unwrap();
-    let m = sink.wait("ivy@example.com", "Choose a new TaskCraft password").await;
+    let m = sink.wait("ivy@example.com", "Choose a new PMS password").await;
     assert!(m.text.contains("Olivia Owner sent you a link") && m.text.contains(r["url"].as_str().unwrap()), "{}", m.text);
 
     let status = get(&owner, app.url("/admin/mail")).await;
@@ -368,8 +368,8 @@ async fn notification_mails_instant_and_digest() {
     assert_eq!(mail_out(&app).await, 0, "not before the next morning");
     age(&app, "1 day").await;
     assert_eq!(mail_out(&app).await, 1);
-    let m = sink.wait("max@example.com", "TaskCraft daily summary").await;
-    assert_eq!(m.subject, "TaskCraft daily summary: 2 updates on 1 issue");
+    let m = sink.wait("max@example.com", "PMS daily summary").await;
+    assert_eq!(m.subject, "PMS daily summary: 2 updates on 1 issue");
     assert!(m.text.contains(&format!("[{key}] Login <b>times</b> out & fails\n{issue_url}\n")), "{}", m.text);
     assert!(m.text.contains("• Olivia Owner assigned it to you (") && m.text.contains("• Olivia Owner commented ("), "{}", m.text);
     assert!(m.text.contains("“Looks like the <proxy> & the cookie”"), "{}", m.text);
@@ -494,13 +494,13 @@ async fn emails_speak_each_persons_language() {
     assert!(s < 300);
     assert_eq!(send(&client(), Method::POST, app.url("/auth/forgot"), json!({"email": "pia@example.com"})).await.0, 204);
     taskcraft::mail::drain(&app.state).await.unwrap();
-    let m = sink.wait("pia@example.com", "TaskCraft-Passwort zurücksetzen").await;
+    let m = sink.wait("pia@example.com", "PMS-Passwort zurücksetzen").await;
     assert!(m.text.contains("Hallo Pia,") && m.html.contains("Neues Passwort wählen"), "{}", m.text);
     // and English as asked for
     let (s, _) = send(&owner, Method::PUT, app.url("/me/profile"), json!({"locale": "en"})).await;
     assert!(s < 300);
     post(&owner, app.url("/admin/mail/test"), json!({})).await;
-    sink.wait("owner@example.com", "TaskCraft test e-mail").await;
+    sink.wait("owner@example.com", "PMS test e-mail").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

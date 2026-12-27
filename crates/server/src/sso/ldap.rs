@@ -1,5 +1,5 @@
 //! LDAP / Active Directory: username + password are verified by binding as the person (after a
-//! search with a service account), then mapped to a TaskCraft account; `memberOf` groups can be
+//! search with a service account), then mapped to a PMS account; `memberOf` groups can be
 //! mirrored into teams. Directory accounts sign in through the normal password form.
 
 use std::time::Duration;

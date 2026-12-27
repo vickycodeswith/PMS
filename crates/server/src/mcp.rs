@@ -119,7 +119,7 @@ fn strip(v: &mut Value) {
 
 // ---- arguments ----
 
-pub(crate) const TQL_HELP: &str = "Search issues with TQL, TaskCraft's query language. Returns the total and the matching issues (key, title, type, status, category, priority, assignee, sprint, points, labels, due date, URL).
+pub(crate) const TQL_HELP: &str = "Search issues with TQL, PMS's query language. Returns the total and the matching issues (key, title, type, status, category, priority, assignee, sprint, points, labels, due date, URL).
 
 TQL: clauses `field operator value` joined with `and`, `or`, `not` and parentheses, optionally followed by `order by field [asc|desc], …`. Bare words search titles and descriptions (`login timeout`).
 Fields: project, key, title, text (title, description, the names of files and the text inside them; words also match by their stem), description, comment, type, status, category (todo | in_progress | done), priority (none < low < medium < high < urgent), assignee, reporter, creator, watcher, voter, votes (a number), labels, sprint, version (released in), affects (found in), component, parent / epic (an issue key), points, estimate, remaining and spent (hours), created, updated, resolved, due, start, blocked (true | false), link (a link type, e.g. link = \"is blocked by\"; a type's key matches both ways), organization (the requester's organization), customer (whose project it is, by name or number; a custom field called Customer takes its place), asset (an asset the issue is about, by tag or name) and asset.type, approval (pending | approved | rejected), approver (who is asked to approve right now), and custom fields by name (quote names with spaces: \"Customer tier\" = Gold).
@@ -1397,7 +1397,7 @@ impl ServerHandler for TaskMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("taskcraft", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "TaskCraft issue and project management. Issue keys look like WEB-12. Start with `list_projects` to learn project keys and the exact names of statuses, types and sprints; find issues with `search_issues` (TQL queries), read one with `get_issue`, and change things with `create_issue`, `update_issue`, `add_comment` and `log_work`; `create_branch` starts the work on the project's Git server. `get_sprint`, `get_board` and `run_report` summarize the work. You act with the permissions of the person whose token you use; with a read-only token the changing tools refuse.",
+                "PMS issue and project management. Issue keys look like WEB-12. Start with `list_projects` to learn project keys and the exact names of statuses, types and sprints; find issues with `search_issues` (TQL queries), read one with `get_issue`, and change things with `create_issue`, `update_issue`, `add_comment` and `log_work`; `create_branch` starts the work on the project's Git server. `get_sprint`, `get_board` and `run_report` summarize the work. You act with the permissions of the person whose token you use; with a read-only token the changing tools refuse.",
             )
     }
 }

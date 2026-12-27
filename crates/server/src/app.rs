@@ -73,7 +73,7 @@ impl AppState {
 
 /// The database pool (without running migrations).
 ///
-/// JIT compilation is off: TaskCraft's queries are short, and for the larger ones Postgres
+/// JIT compilation is off: PMS's queries are short, and for the larger ones Postgres
 /// would spend more time compiling than it saves (over half a second for the portfolio with
 /// 100 000 issues).
 pub async fn connect(config: &Config) -> anyhow::Result<PgPool> {

@@ -180,6 +180,8 @@ TAGS = [
     ("Security", "Two-factor authentication (authenticator app and recovery codes), passkeys, the second step of a sign-in, sessions and the workspace's two-factor policy. Changes to sign-in methods are refused for API tokens."),
     ("Sign-in", "Single sign-on providers (OpenID Connect, GitHub, LDAP, SAML): the provider list, the redirect flows and how the signed-in person signs in."),
     ("People & teams", "The people directory, user administration and teams."),
+    ("Employees & HRM import", "Employee records, HRM synchronization and employee administration."),
+    ("Meeting Minutes", "Meetings, participants, discussions, decisions, action items and attachments."),
     ("Projects", "Projects: list, create, read (with their whole configuration), change, archive, delete, star, members and roles."),
     ("Project configuration", "Statuses, transitions, issue types, versions (releases), components, custom fields, automation rules and labels."),
     ("Boards & sprints", "Boards, the backlog and sprints (start, complete, burndown)."),
@@ -862,12 +864,145 @@ op("post", "/auth/forgot", "requestPasswordReset", "Auth & account", "E-mail a p
    desc="Always answers 204, whether or not the address has an account; at most three e-mails per address and hour; the link works for an hour. "
         "400 when outgoing e-mail isn't configured or password sign-in is turned off.",
    req=body(obj({"email": txt}, ["email"])), res=NO, auth="public")
+
+# Self-registration and e-mail verification
+op("post", "/auth/register", "registerUser", "Auth & account",
+   "Self-registration creates a pending account and starts e-mail verification.",
+   req=body(anyobj), res=created(anyobj), auth="public", err="409")
+
+op("post", "/auth/resend-verification", "resendVerification", "Auth & account",
+   "Resends a verification e-mail for a pending registration.",
+   req=body(anyobj), res=NO, auth="public")
+
+op("post", "/auth/verify-email", "consumeVerification", "Auth & account",
+   "Consumes an e-mail verification token and activates the pending account.",
+   req=body(anyobj), res=ok(anyobj), auth="public", err="400")
+
+# Employees and HRM
+op("get", "/employees", "listEmployees", "Employees & HRM import",
+   "Lists workspace employees and their employment details.",
+   res=ok(arr(anyobj)), auth="user")
+
+op("put", "/employees/{user_id}", "upsertEmployee", "Employees & HRM import",
+   "Creates or updates employment details for a workspace user.",
+   req=body(anyobj), res=NO, auth="user", pp={"user_id": (uuid, "employee user id")})
+
+op("get", "/hrm/status", "hrmStatus", "Employees & HRM import",
+   "Returns whether the HRM connector is configured and its supported data contract.",
+   res=ok(anyobj), auth="user")
+
+op("post", "/hrm/import", "importHrm", "Employees & HRM import",
+   "Imports employee records. Existing users are matched by e-mail; new accounts receive manual invitation links.",
+   res=ok(anyobj), auth="user")
+
+# Meeting Minutes
+op("get", "/meetings", "listMeetings", "Meeting Minutes",
+   "Lists accessible meetings with filters, search and date ranges.",
+   res=ok(arr(anyobj)))
+
+op("post", "/meetings", "createMeeting", "Meeting Minutes",
+   "Creates a project meeting or a general company meeting.",
+   req=body(anyobj), res=created(anyobj))
+
+op("get", "/meetings/{id}", "getMeeting", "Meeting Minutes",
+   "Returns meeting details, participants, discussions, decisions, actions, attachments and history.",
+   res=ok(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}", "updateMeeting", "Meeting Minutes",
+   "Partially updates meeting details, timing, status, organizer or project association.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("delete", "/meetings/{id}", "deleteMeeting", "Meeting Minutes",
+   "Deletes a meeting and its notebook while retaining an audit record.",
+   res=NO, pp={"id": (uuid, "meeting id")})
+
+op("put", "/meetings/{id}/participants", "setParticipants", "Meeting Minutes",
+   "Sets the meeting participant list while preserving existing attendance.",
+   req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/participants/{user_id}", "setAttendance", "Meeting Minutes",
+   "Updates a participant's attendance.",
+   req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id"), "user_id": (uuid, "participant user id")})
+
+op("post", "/meetings/{id}/discussions", "createDiscussion", "Meeting Minutes",
+   "Adds a discussion entry to the meeting notebook.",
+   req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("put", "/meetings/{id}/discussions/order", "orderDiscussions", "Meeting Minutes",
+   "Changes the order of discussion entries.",
+   req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/discussions/{discussion_id}", "updateDiscussion", "Meeting Minutes",
+   "Updates a discussion entry.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id"), "discussion_id": (uuid, "discussion id")})
+
+op("delete", "/meetings/{id}/discussions/{discussion_id}", "deleteDiscussion", "Meeting Minutes",
+   "Deletes a discussion entry.",
+   res=NO, pp={"id": (uuid, "meeting id"), "discussion_id": (uuid, "discussion id")})
+
+op("post", "/meetings/{id}/decisions", "createDecision", "Meeting Minutes",
+   "Adds a decision to the meeting.",
+   req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/decisions/{decision_id}", "updateDecision", "Meeting Minutes",
+   "Updates a meeting decision.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id"), "decision_id": (uuid, "decision id")})
+
+op("delete", "/meetings/{id}/decisions/{decision_id}", "deleteDecision", "Meeting Minutes",
+   "Deletes a meeting decision.",
+   res=NO, pp={"id": (uuid, "meeting id"), "decision_id": (uuid, "decision id")})
+
+op("post", "/meetings/{id}/actions", "createAction", "Meeting Minutes",
+   "Adds an action item to the meeting.",
+   req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/actions/{action_id}", "updateAction", "Meeting Minutes",
+   "Updates a meeting action item.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id"), "action_id": (uuid, "action item id")})
+
+op("delete", "/meetings/{id}/actions/{action_id}", "deleteAction", "Meeting Minutes",
+   "Deletes a meeting action item.",
+   res=NO, pp={"id": (uuid, "meeting id"), "action_id": (uuid, "action item id")})
+
+op("post", "/meetings/{id}/actions/{action_id}/issue", "createActionIssue", "Meeting Minutes",
+   "Creates a project issue for an action item and links it.",
+   res=created(anyobj), err="409", pp={"id": (uuid, "meeting id"), "action_id": (uuid, "action item id")})
+
+op("post", "/meetings/{id}/attachments", "uploadAttachment", "Meeting Minutes",
+   "Uploads attachments to a meeting.",
+   res=created(arr(anyobj)), pp={"id": (uuid, "meeting id")})
+
+op("get", "/meetings/{id}/minutes.md", "meetingMinutesMarkdown", "Meeting Minutes",
+   "Downloads the meeting minutes as Markdown.",
+   res=raw("text/markdown", "Meeting minutes in Markdown format"), pp={"id": (uuid, "meeting id")})
+
+op("get", "/meeting-attachments/{id}", "downloadMeetingAttachment", "Meeting Minutes",
+   "Downloads a meeting attachment.",
+   res=raw("application/octet-stream", "Attachment"), pp={"id": (uuid, "attachment id")})
+
+op("delete", "/meeting-attachments/{id}", "deleteMeetingAttachment", "Meeting Minutes",
+   "Deletes a meeting attachment.",
+   res=NO, pp={"id": (uuid, "attachment id")})
+
+# User invitation administration
+op("delete", "/users/{id}/invitation", "revokeInvitation", "People & teams",
+   "Revokes pending invitation links and deactivates the invited account.",
+   res=NO, auth="user", pp={"id": (uuid, "user id")})
+
+op("post", "/users/{id}/invitation/resend", "resendInvitation", "People & teams",
+   "Creates a fresh invitation link and returns the manual invitation message.",
+   res=ok(anyobj), auth="user", pp={"id": (uuid, "user id")})
+
+op("post", "/users/{id}/verification-link", "sendVerificationLink", "People & teams",
+   "Creates a fresh verification link for a pending self-registration.",
+   res=ok(anyobj), auth="user", pp={"id": (uuid, "user id")})
+
 op("get", "/me", "getMe", "Auth & account", "The signed-in person, their preferences and workspace",
    desc="Works signed out too (user and workspace null), and while two-factor setup is required (`mustSetUpTwoFactor`).",
    res=ok(S("Me")), auth="optional")
 op("put", "/me/profile", "updateProfile", "Auth & account", "Change your name, job title, language and time zone",
    desc="Only the fields sent change; texts are trimmed to 100 characters, an empty title, locale or time zone clears it (the name can't be empty).",
-   req=body(obj({"name": txt, "title": d(txt, "job title"), "locale": d(txt, "interface language: en, de, fr, it, …"), "timezone": d(txt, "IANA name, e.g. Europe/Zurich")})),
+    req=body(obj({"name": txt, "title": d(txt, "job title"), "locale": d(txt, "interface language: en, de, fr, it, …"), "timezone": d(txt, "IANA name, e.g. Europe/Zurich")})),
    res=NO)
 op("put", "/me/password", "changePassword", "Auth & account", "Change your password",
    desc="Browser sessions only. Signs out your other sessions. The new password needs at least 8 characters; a wrong current password is a 403, "
@@ -1167,7 +1302,7 @@ op("post", "/users", "createUser", "People & teams", "Create an account or invit
 op("patch", "/users/{id}", "updateUser", "People & teams", "Change someone's name, role or status",
    desc="Workspace admins. Only the fields sent change. The owner's role can't change and the owner can't be deactivated; nobody deactivates themselves. "
         "Deactivating signs the person out everywhere and deletes their API tokens.",
-   req=body(obj({"name": txt, "role": enum("admin", "member", "guest"), "status": enum("active", "deactivated")})), res=NO)
+    req=body(obj({"name": txt, "role": enum("admin", "member", "guest"), "status": enum("active", "deactivated")})), res=NO)
 op("delete", "/users/{id}", "removeUser", "People & teams", "Remove someone for good",
    desc="Workspace admins; only the owner removes admins, the owner and yourself can't be removed. Comments, time logs and history stay, attributed to "
         "\"Former user …\"; everything personal goes (name, e-mail address, password, second factors, sessions, tokens, notifications, private filters and dashboards) "
@@ -1182,11 +1317,11 @@ op("post", "/users/{id}/link", "createUserLink", "People & teams", "A new invita
 op("get", "/teams", "listTeams", "People & teams", "Teams with their members", res=ok(arr(S("Team"))))
 op("post", "/teams", "createTeam", "People & teams", "Create a team",
    desc="Not for guests. Without `memberIds` the creator is the only member. Team names are unique (409).",
-   req=body(obj({"name": txt, "description": txt, "color": txt, "memberIds": arr(uuid)}, ["name"])),
+    req=body(obj({"name": txt, "description": txt, "color": txt, "memberIds": arr(uuid)}, ["name"])),
    res=created(obj({"id": uuid}, ["id"])), err="409")
 op("patch", "/teams/{id}", "updateTeam", "People & teams", "Change a team",
    desc="Not for guests. Only the fields sent change; `memberIds` replaces the members.",
-   req=body(obj({"name": txt, "description": txt, "color": txt, "memberIds": arr(uuid)})), res=NO, err="409")
+    req=body(obj({"name": txt, "description": txt, "color": txt, "memberIds": arr(uuid)})), res=NO, err="409")
 op("delete", "/teams/{id}", "deleteTeam", "People & teams", "Delete a team",
    desc="Workspace admins. The project roles the team held go with it. Answers 204 also for unknown ids.", res=NO, err="-404")
 
@@ -1460,10 +1595,10 @@ op("put", "/projects/{key}/members", "setProjectMembers", "Projects", "Replace t
 # ---- Project configuration ----
 op("post", "/projects/{key}/statuses", "createStatus", "Project configuration", "Add a status (project admins)",
    desc="Added at the end of the workflow and reachable from every status and back.",
-   req=body(obj({"name": txt, "category": d(S("StatusCategory"), "also accepts to do, open, new, backlog, in progress, doing, closed, resolved, …"), "color": txt}, ["name", "category"])),
+    req=body(obj({"name": txt, "category": d(S("StatusCategory"), "also accepts to do, open, new, backlog, in progress, doing, closed, resolved, …"), "color": txt}, ["name", "category"])),
    res=created(B_ID), err="409")
 op("patch", "/statuses/{id}", "updateStatus", "Project configuration", "Rename a status, change its category or colour, or set its rules (project admins)",
-   req=body(obj({"name": txt, "category": S("StatusCategory"), "color": ntxt(), "rules": d(S("StatusRules"), "replaces the rules ({} or null: none)"),
+    req=body(obj({"name": txt, "category": S("StatusCategory"), "color": ntxt(), "rules": d(S("StatusRules"), "replaces the rules ({} or null: none)"),
                  "approval": null(S("ApprovalConfig"), "issues entering the status wait for this decision (null: none)")})), res=NO, err="409")
 op("delete", "/statuses/{id}", "deleteStatus", "Project configuration", "Delete a status (project admins)",
    desc="Its issues move to `moveTo`; boards drop it from their columns. A project keeps at least one status.", query=B_MOVE_TO("status"), res=NO)
@@ -1483,23 +1618,23 @@ op("post", "/projects/{key}/types", "createIssueType", "Project configuration", 
        "fields": S("TypeFields"),
    }, ["name"])), res=created(B_ID), err="409")
 op("patch", "/types/{id}", "updateIssueType", "Project configuration", "Change an issue type (project admins)",
-   req=body(obj({"name": txt, "icon": txt, "color": txt, "level": {"type": "integer", "minimum": -1, "maximum": 1}, "template": one(d(txt, "Markdown"), S("PmNode"), {"type": "null"}, desc="empty or null removes it"), "fields": S("TypeFields")})),
+    req=body(obj({"name": txt, "icon": txt, "color": txt, "level": {"type": "integer", "minimum": -1, "maximum": 1}, "template": one(d(txt, "Markdown"), S("PmNode"), {"type": "null"}, desc="empty or null removes it"), "fields": S("TypeFields")})),
    res=NO, err="409")
 op("delete", "/types/{id}", "deleteIssueType", "Project configuration", "Delete an issue type (project admins)",
    desc="Its issues get the type `moveTo`. A project keeps at least one type.", query=B_MOVE_TO("type"), res=NO)
 op("post", "/projects/{key}/versions", "createVersion", "Project configuration", "Add a version (release) (project members)",
-   req=body(obj({"name": txt, "description": txt, "startDate": date, "releaseDate": date}, ["name"])), res=created(B_ID), err="409")
+    req=body(obj({"name": txt, "description": txt, "startDate": date, "releaseDate": date}, ["name"])), res=created(B_ID), err="409")
 op("patch", "/versions/{id}", "updateVersion", "Project configuration", "Change a version (project members)",
    desc="Setting status released stamps the release time, unreleased clears it.",
-   req=body(obj({"name": txt, "description": ntxt(), "startDate": ndate(), "releaseDate": ndate(), "status": enum("unreleased", "released", "archived")})), res=NO, err="409")
+    req=body(obj({"name": txt, "description": ntxt(), "startDate": ndate(), "releaseDate": ndate(), "status": enum("unreleased", "released", "archived")})), res=NO, err="409")
 op("delete", "/versions/{id}", "deleteVersion", "Project configuration", "Delete a version (project members)", desc="Its issues lose the version.", res=NO)
 op("post", "/versions/{id}/release", "releaseVersion", "Project configuration", "Release a version (project members)",
    desc="Unfinished issues move to the version `moveTo` (or lose the version); the release date defaults to today. Sends the version.released webhook.",
    req=body(obj({"moveTo": nuuid("another version of the project")})), res=ok(obj({"moved": d(num, "unfinished issues moved on")}, ["moved"])))
 op("post", "/projects/{key}/components", "createComponent", "Project configuration", "Add a component (project admins)",
-   req=body(obj({"name": txt, "description": txt, "leadId": uuid}, ["name"])), res=created(B_ID), err="409")
+    req=body(obj({"name": txt, "description": txt, "leadId": uuid}, ["name"])), res=created(B_ID), err="409")
 op("patch", "/components/{id}", "updateComponent", "Project configuration", "Change a component (project admins)",
-   req=body(obj({"name": txt, "description": ntxt(), "leadId": nuuid()})), res=NO, err="409")
+    req=body(obj({"name": txt, "description": ntxt(), "leadId": nuuid()})), res=NO, err="409")
 op("delete", "/components/{id}", "deleteComponent", "Project configuration", "Delete a component (project admins)", desc="Its issues lose the component.", res=NO)
 LEVEL_FIELDS = {
     "name": d(txt, "unique in the project, at most 60 characters"),
@@ -1528,7 +1663,7 @@ op("post", "/projects/{key}/fields", "createCustomField", "Project configuration
    }, ["name", "kind"])), res=created(B_ID), err="409")
 op("patch", "/fields/{id}", "updateCustomField", "Project configuration", "Rename a custom field, describe it or replace its options (project admins)",
    desc="The kind can't change. Keep option ids to keep the values that use them.",
-   req=body(obj({"name": txt, "description": ntxt(), "options": arr(S("CustomFieldOption"))})), res=NO, err="409")
+    req=body(obj({"name": txt, "description": ntxt(), "options": arr(S("CustomFieldOption"))})), res=NO, err="409")
 op("delete", "/fields/{id}", "deleteCustomField", "Project configuration", "Delete a custom field and its values (project admins; workspace admins for a field of all projects)", res=NO)
 op("post", "/fields/{id}/share", "shareCustomField", "Project configuration", "Make a project's custom field one of all projects (workspace admins)",
    desc="Fields of the same name in other projects merge into it: their values move over (choices matched by label, missing ones added), the issue types and status rules naming them follow, and they are removed. "
@@ -1540,7 +1675,7 @@ op("post", "/projects/{key}/automation", "createAutomationRule", "Project config
    req=body(S("AutomationRuleInput")), res=created(B_ID))
 op("patch", "/automation/{id}", "updateAutomationRule", "Project configuration", "Change an automation rule (project admins)",
    desc="Rename it or turn it on and off; to change what it does, send trigger, condition and actions together (they're checked and replaced as one, a missing condition becomes empty).",
-   req=body(obj({"name": txt, "enabled": boolean, "trigger": S("AutomationTrigger"), "condition": txt, "actions": arr(S("AutomationAction"))})), res=NO)
+    req=body(obj({"name": txt, "enabled": boolean, "trigger": S("AutomationTrigger"), "condition": txt, "actions": arr(S("AutomationAction"))})), res=NO)
 op("delete", "/automation/{id}", "deleteAutomationRule", "Project configuration", "Delete an automation rule (project admins)", res=NO)
 op("get", "/labels", "listLabels", "Project configuration", "Labels in use, most used first",
    desc="Over the projects the caller can see; at most 50.", query=[q("prefix", "only labels starting with this")],
@@ -2268,7 +2403,7 @@ op(
     "Boards & sprints",
     "Rename a board or change its configuration",
     desc="The keys given in `config` replace those of the board (the whole configuration is checked). Members may change `swimlanes`; the name and everything else need a project admin.",
-    req=body(obj({"name": txt, "config": d(S("BoardConfig"), "keys to replace (partial)")})),
+     req=body(obj({"name": txt, "config": d(S("BoardConfig"), "keys to replace (partial)")})),
     res=NO,
 )
 op("delete", "/boards/{id}", "deleteBoard", "Boards & sprints", "Delete a board", desc="Project admins; a project keeps at least one board (400).", res=NO)
@@ -2290,7 +2425,7 @@ op(
     "Boards & sprints",
     "Plan a sprint",
     desc="Project members. Without a name it is called \"<KEY> Sprint <n>\".",
-    req=body(obj({"name": txt, "goal": txt, "startAt": C_TIME, "endAt": C_TIME})),
+     req=body(obj({"name": txt, "goal": txt, "startAt": C_TIME, "endAt": C_TIME})),
     res=created(obj({"id": uuid, "name": txt}, ["id", "name"])),
 )
 op(
@@ -2300,7 +2435,7 @@ op(
     "Boards & sprints",
     "Change a sprint's name, goal or dates",
     desc="Project members. Only the fields sent change; an empty goal or a null date clears it.",
-    req=body(obj({"name": txt, "goal": ntxt(), "startAt": null(C_TIME), "endAt": null(C_TIME)})),
+     req=body(obj({"name": txt, "goal": ntxt(), "startAt": null(C_TIME), "endAt": null(C_TIME)})),
     res=NO,
 )
 op("delete", "/sprints/{id}", "deleteSprint", "Boards & sprints", "Delete a planned sprint", desc="Project members; only planned (future) sprints. Its issues go back to the backlog.", res=NO)
@@ -2510,7 +2645,7 @@ op("get", "/time-categories", "listTimeCategories", "Comments & time", "The work
 op("post", "/time-categories", "createTimeCategory", "Comments & time", "Add a time category (workspace admins)",
    req=body(obj({"name": d(txt, "unique, at most 60 characters"), "billable": d(boolean, "default false")}, ["name"])), res=created(B_ID))
 op("patch", "/time-categories/{id}", "updateTimeCategory", "Comments & time", "Rename, or change whether it's billable or archived (workspace admins)",
-   req=body(obj({"name": txt, "billable": boolean, "archived": boolean})), res=NO)
+    req=body(obj({"name": txt, "billable": boolean, "archived": boolean})), res=NO)
 op("delete", "/time-categories/{id}", "deleteTimeCategory", "Comments & time", "Delete a time category (workspace admins)",
    desc="Its time logs lose the category and keep their billable flag. Archiving keeps it for them instead.", res=NO)
 op("put", "/time-categories/order", "orderTimeCategories", "Comments & time", "Put the time categories in order (workspace admins)",
@@ -2591,7 +2726,7 @@ op(
     "Dashboards & reports",
     "Create a dashboard",
     desc="Without `widgets` it starts with a few useful ones. Up to 40 widgets; queries are checked. Guests can't share.",
-    req=body(obj({"name": txt, "shared": d(boolean, "default false"), "widgets": arr(S("Widget"))}, ["name"])),
+     req=body(obj({"name": txt, "shared": d(boolean, "default false"), "widgets": arr(S("Widget"))}, ["name"])),
     res=created(obj({"id": uuid}, ["id"])),
 )
 op("get", "/dashboards/{id}", "getDashboard", "Dashboards & reports", "A dashboard", desc="Your own or a shared one.", res=ok(S("Dashboard")))
@@ -2602,7 +2737,7 @@ op(
     "Dashboards & reports",
     "Change a dashboard",
     desc="Its owner or a workspace admin. Only the fields sent change; `widgets` replaces the whole list.",
-    req=body(obj({"name": txt, "shared": boolean, "widgets": arr(S("Widget"))})),
+     req=body(obj({"name": txt, "shared": boolean, "widgets": arr(S("Widget"))})),
     res=NO,
 )
 op("delete", "/dashboards/{id}", "deleteDashboard", "Dashboards & reports", "Delete a dashboard", desc="Its owner or a workspace admin.", res=NO)
@@ -2650,7 +2785,7 @@ op(
     "Notifications & views",
     "Change a saved filter",
     desc="Its owner or a workspace admin. Only the fields sent change.",
-    req=body(obj({"name": txt, "query": C_TQL, "layout": enum("list", "board", "calendar", "timeline"), "config": anyobj, "shared": boolean})),
+     req=body(obj({"name": txt, "query": C_TQL, "layout": enum("list", "board", "calendar", "timeline"), "config": anyobj, "shared": boolean})),
     res=NO,
 )
 op("delete", "/views/{id}", "deleteView", "Notifications & views", "Delete a saved filter", desc="Its owner or a workspace admin.", res=NO)
@@ -3539,7 +3674,7 @@ op("get", "/test-plans/{id}", "getTestPlan", "Tests", "A test plan with its test
 op("patch", "/test-plans/{id}", "updateTestPlan", "Tests", "Change a test plan", req=body(obj(T_PLAN_IN)), res=NO, err="409")
 op("delete", "/test-plans/{id}", "deleteTestPlan", "Tests", "Delete a test plan", desc="Its runs stay.", res=NO)
 op("post", "/projects/{key}/test-run-templates", "createTestRunTemplate", "Tests", "Add a run template", desc="A plan with an environment and testers, to start runs from.",
-   req=body(obj({"name": txt, "planId": uuid, "environment": ntxt(), "testerIds": arr(uuid)}, ["name", "planId"])), res=created(B_ID), err="409")
+    req=body(obj({"name": txt, "planId": uuid, "environment": ntxt(), "testerIds": arr(uuid)}, ["name", "planId"])), res=created(B_ID), err="409")
 op("delete", "/test-run-templates/{id}", "deleteTestRunTemplate", "Tests", "Delete a run template", res=NO)
 op("get", "/projects/{key}/test-runs", "listTestRuns", "Tests", "A project's test runs, newest first", query=[q("version", "only the runs of a release", uuid)], res=ok(arr(S("TestRunSummary"))))
 op("post", "/projects/{key}/test-runs", "createTestRun", "Tests", "Start a test run",
@@ -3557,7 +3692,7 @@ op("get", "/test-runs/{id}", "getTestRun", "Tests", "A test run with its cases, 
    res=ok({"allOf": [S("TestRunSummary"), obj({"testers": arr(S("Named")), "canExecute": boolean, "canManage": boolean, "cases": arr(T_RUN_CASE)}, ["cases"])]}))
 op("patch", "/test-runs/{id}", "updateTestRun", "Tests", "Change, finish or reopen a test run",
    desc="`finished: true` closes the run for results and runs the project's *test run finished* automation rules on the issues its test cases cover; `false` reopens it.",
-   req=body(obj({"name": txt, "environment": ntxt(), "testerIds": arr(uuid), "versionId": nuuid(), "finished": boolean})), res=NO)
+    req=body(obj({"name": txt, "environment": ntxt(), "testerIds": arr(uuid), "versionId": nuuid(), "finished": boolean})), res=NO)
 op("delete", "/test-runs/{id}", "deleteTestRun", "Tests", "Delete a test run with its results", res=NO)
 op("put", "/test-run-cases/{id}", "recordTestResult", "Tests", "Record how a test case went in a run",
    desc="Without `result` the steps decide: a failed step fails the case, a blocked one blocks it, and it passes when every step passed or was skipped. A `result` of passed or skipped alone "
@@ -3612,15 +3747,15 @@ D_ASSETS = "When the workspace uses the asset inventory (400 otherwise). "
 op("get", "/asset-sets", "listAssetSets", "Assets", "The asset sets the caller sees, with their types and categories", desc=D_ASSETS,
    res=ok(obj({"canCreate": boolean, "sets": arr(S("AssetSet"))}, ["canCreate", "sets"])))
 op("post", "/asset-sets", "createAssetSet", "Assets", "Add an asset set (workspace admins)",
-   req=body(obj({"name": txt, "description": txt, "defaultRole": enum("none", "viewer", "editor")}, ["name"])), res=created(B_ID), err="409")
+    req=body(obj({"name": txt, "description": txt, "defaultRole": enum("none", "viewer", "editor")}, ["name"])), res=created(B_ID), err="409")
 op("patch", "/asset-sets/{id}", "updateAssetSet", "Assets", "Change a set or who has which role in it (the set's admins)",
-   req=body(obj({"name": txt, "description": ntxt(), "defaultRole": enum("none", "viewer", "editor"),
+    req=body(obj({"name": txt, "description": ntxt(), "defaultRole": enum("none", "viewer", "editor"),
                  "members": arr(obj({"subjectType": enum("user", "team"), "subjectId": uuid, "role": enum("viewer", "editor", "admin")}, ["subjectType", "subjectId", "role"]), "replaces the grants")})), res=NO, err="409")
 op("delete", "/asset-sets/{id}", "deleteAssetSet", "Assets", "Delete a set with everything in it (workspace admins)", res=NO)
 op("post", "/asset-sets/{id}/types", "createAssetType", "Assets", "Add an asset type (the set's admins)",
-   req=body(obj({"name": txt, "icon": txt, "color": txt, "tagPrefix": d(txt, "1 to 8 letters and digits (default: from the name)"), "fields": arr(A_FIELD)}, ["name"])), res=created(B_ID), err="409")
+    req=body(obj({"name": txt, "icon": txt, "color": txt, "tagPrefix": d(txt, "1 to 8 letters and digits (default: from the name)"), "fields": arr(A_FIELD)}, ["name"])), res=created(B_ID), err="409")
 op("patch", "/asset-types/{id}", "updateAssetType", "Assets", "Change an asset type (the set's admins)", desc="Send every field with its id to keep values; a field left out goes with its values.",
-   req=body(obj({"name": txt, "icon": ntxt(), "color": ntxt(), "tagPrefix": txt, "fields": arr(A_FIELD)})), res=NO, err="409")
+    req=body(obj({"name": txt, "icon": ntxt(), "color": ntxt(), "tagPrefix": txt, "fields": arr(A_FIELD)})), res=NO, err="409")
 op("delete", "/asset-types/{id}", "deleteAssetType", "Assets", "Delete an asset type without assets (the set's admins)", res=NO, err="409")
 op("post", "/asset-sets/{id}/categories", "createAssetCategory", "Assets", "Add a category (the set's admins)", req=body(obj({"name": txt, "parentId": nuuid()}, ["name"])), res=created(B_ID))
 op("delete", "/asset-categories/{id}", "deleteAssetCategory", "Assets", "Delete a category with the ones below it (the set's admins)", res=NO)

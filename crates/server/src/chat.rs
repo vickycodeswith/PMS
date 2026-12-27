@@ -71,7 +71,7 @@ pub fn event_message(l: &str, event: &str, data: &Value) -> Option<Message> {
         "sprint.started" => tr(l, "Sprint {name} started", &[("name", data["sprint"]["name"].as_str().unwrap_or(""))]),
         "sprint.completed" => tr(l, "Sprint {name} completed", &[("name", data["sprint"]["name"].as_str().unwrap_or(""))]),
         "version.released" => tr(l, "{name} is released", &[("name", data["version"]["name"].as_str().unwrap_or(""))]),
-        "test" => tr(l, "TaskCraft can post to this channel.", &[]),
+        "test" => tr(l, "PMS can post to this channel.", &[]),
         _ => return None,
     };
     Some(Message { text, link })

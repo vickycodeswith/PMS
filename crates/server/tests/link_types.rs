@@ -97,7 +97,7 @@ async fn own_link_types() {
     assert_eq!(send(&admin, Method::DELETE, app.url("/link-types/relates"), json!(null)).await.0, 204, "back to its own name");
     assert_eq!(precedes["key"], "precedes");
 
-    // a project export brings its own link types into another TaskCraft
+    // a project export brings its own link types into another PMS
     let res = admin.get(app.url("/projects/LNK/export")).send().await.unwrap();
     assert_eq!(res.status(), 200);
     let zip = res.bytes().await.unwrap().to_vec();

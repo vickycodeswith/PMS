@@ -1,25 +1,34 @@
 /* People & teams directory (ppl-). */
 
-.ppl-search { position: relative; display: flex; align-items: center; width: 240px; max-width: 100%; }
-.ppl-search svg { position: absolute; inset-inline-start: 10px; color: var(--text-faint); pointer-events: none; }
-.ppl-search .input { padding-inline-start: 32px; }
-.ppl-count { display: inline-block; min-width: 18px; margin-inline-start: 4px; padding: 0 6px; border-radius: 9px; background: var(--bg-hover); color: var(--text-faint); font-size: 11.5px; font-weight: 600; line-height: 18px; text-align: center; }
-.ppl-filters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.ppl-page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.ppl-page-head h1 { margin: 0; font-size: 23px; font-weight: 650; letter-spacing: -0.015em; color: var(--text); white-space: nowrap; }
+.ppl-page-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.ppl-search { position: relative; display: flex; align-items: center; width: clamp(260px, 26vw, 340px); max-width: 100%; }
+.ppl-search svg { position: absolute; inset-inline-start: 11px; color: var(--text-faint); pointer-events: none; }
+.ppl-search .input { padding-inline-start: 34px; height: 36px; background: var(--bg); }
+.ppl-page .tabs { gap: 4px; margin-bottom: 16px; }
+.ppl-page .tab { display: inline-flex; align-items: center; gap: 6px; padding: 10px 14px; font-size: 13.5px; }
+.ppl-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-faint); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ppl-page .tab.active .ppl-count { background: var(--accent-soft); color: var(--accent-text); }
+.ppl-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 18px; }
+.ppl-filters .chip { height: 30px; padding: 0 12px; border-radius: 999px; border-color: var(--border-strong); background: var(--bg); color: var(--text-soft); font-weight: 500; transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast); }
+.ppl-filters .chip:hover { background: var(--bg-hover); color: var(--text); }
+.ppl-filters .chip.on { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent-text); font-weight: 600; }
 
 /* people */
-.ppl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
-.ppl-card { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); text-align: start; cursor: pointer; min-width: 0; }
-.ppl-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card); }
-.ppl-card-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.ppl-card-name { display: flex; align-items: center; gap: 6px; font-weight: 650; flex-wrap: wrap; }
+.ppl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.ppl-card { display: flex; align-items: flex-start; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); color: var(--text); text-align: start; cursor: pointer; min-width: 0; box-shadow: var(--shadow-sm); transition: border-color var(--transition-fast), box-shadow var(--transition-fast); }
+.ppl-card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); box-shadow: var(--shadow-card); }
+.ppl-card-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.ppl-card-name { display: flex; align-items: center; gap: 6px; font-weight: 650; font-size: 14.5px; flex-wrap: wrap; line-height: 1.3; }
 .ppl-card-title { color: var(--text-soft); font-size: 13px; }
 .ppl-card-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ppl-card-teams { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-.ppl-team-tag { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--bg-soft); border: 1px solid var(--border); font-size: 11.5px; color: var(--text-soft); white-space: nowrap; }
+.ppl-card-teams { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.ppl-team-tag { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--bg-soft); border: 1px solid var(--border); font-size: 11.5px; color: var(--text-soft); white-space: nowrap; }
 
 /* teams */
-.ppl-team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-.ppl-team { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); border-top: 3px solid var(--team); min-width: 0; }
+.ppl-team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.ppl-team { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); border-top: 3px solid var(--team); min-width: 0; box-shadow: var(--shadow-sm); }
 .ppl-team-head { display: flex; align-items: flex-start; gap: 8px; }
 .ppl-team-swatch { width: 30px; height: 30px; border-radius: 8px; background: var(--team); flex: none; }
 .ppl-team-title { flex: 1; min-width: 0; }
@@ -62,8 +71,9 @@ button.ppl-stack-item:hover { border-color: var(--accent); z-index: 1; }
 .ppl-none svg { color: var(--success); }
 
 @media (max-width: 760px) {
-  .ppl-page .page-head .spacer { display: none; }
-  .ppl-search { flex: 1; width: auto; }
+  .ppl-page-head { flex-direction: column; align-items: stretch; gap: 12px; }
+  .ppl-page-actions { justify-content: stretch; width: 100%; }
+  .ppl-search { flex: 1 1 180px; width: auto; min-width: 0; }
   .ppl-grid, .ppl-team-grid { grid-template-columns: minmax(0, 1fr); }
   .ppl-profile { flex-wrap: wrap; }
   .ppl-issue .priority { display: none; }

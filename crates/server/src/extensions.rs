@@ -17,7 +17,7 @@
 //! size of strings, arrays and maps; at most ten HTTP calls a run, each to a checked address.
 //! Runs are logged per extension (what it printed, what went wrong) and one switch turns an
 //! extension off. The functions scripts can call are **extension API 1** (`apiVersion` in the
-//! manifest): later TaskCraft versions keep serving it.
+//! manifest): later PMS versions keep serving it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -744,7 +744,7 @@ fn check_manifest(v: &Value, script: &str) -> ApiResult<Value> {
     }
     let api = v["apiVersion"].as_i64().unwrap_or(API_VERSION);
     if api != API_VERSION {
-        return Err(bad(format!("this TaskCraft speaks extension API {API_VERSION}; the extension asks for {api}")));
+        return Err(bad(format!("this PMS speaks extension API {API_VERSION}; the extension asks for {api}")));
     }
     let title: String = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(name).chars().take(80).collect();
     let version: String = v["version"].as_str().unwrap_or("0.1.0").chars().take(20).collect();

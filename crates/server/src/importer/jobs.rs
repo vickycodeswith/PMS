@@ -232,7 +232,7 @@ pub async fn upload(
     }
     if head != b"PK\x03\x04" {
         let _ = w.abort().await;
-        return Err(ApiError::bad("that's not a .zip file: upload the XML site backup or the TaskCraft project export as it was downloaded (a .zip)"));
+        return Err(ApiError::bad("that's not a .zip file: upload the XML site backup or the PMS project export as it was downloaded (a .zip)"));
     }
     w.finish().await.map_err(|e| ApiError::Internal(anyhow::anyhow!("storage: {e}")))?;
     sqlx::query("INSERT INTO backup_imports (id, workspace_id, created_by, file_name, size, status) VALUES ($1, $2, $3, $4, $5, 'checking')")
@@ -314,7 +314,7 @@ async fn check(state: &AppState, id: Uuid, workspace: Uuid) -> anyhow::Result<Va
     with_heartbeat(state, id, progress.clone(), async {
         super::set_progress(&progress, "reading", None, 0, 0);
         let local = fetch(state, id).await?;
-        // a TaskCraft project export, else an XML site backup
+        // a PMS project export, else an XML site backup
         let path = local.0.clone();
         if tokio::task::spawn_blocking(move || super::taskcraft::is_export(&path)).await? {
             sqlx::query("UPDATE backup_imports SET source = $2 WHERE id = $1").bind(id).bind(EXPORT).execute(&state.db).await?;

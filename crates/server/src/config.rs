@@ -96,6 +96,10 @@ pub struct Config {
     #[arg(long, env = "TASKCRAFT_SESSION_DAYS", default_value_t = 30)]
     pub session_days: i64,
 
+    /// Allow the public registration form (e-mail verification requires SMTP).
+    #[arg(long, env = "TASKCRAFT_ALLOW_REGISTRATION", default_value_t = true)]
+    pub allow_registration: bool,
+
     /// Sign people out after this many minutes without a request (0: never; at least 10).
     #[arg(long, env = "TASKCRAFT_SESSION_IDLE_MINUTES", default_value_t = 0)]
     pub session_idle_minutes: i64,
@@ -124,11 +128,11 @@ pub struct Config {
 
     /// WikiCraft API token (`wct_…`) used when a person hasn't connected their own. Everyone
     /// then sees page titles this account can see: use an account with read access only to what
-    /// all TaskCraft members may read.
+    /// all PMS members may read.
     #[arg(long, env = "TASKCRAFT_WIKICRAFT_TOKEN", hide_env_values = true)]
     pub wikicraft_token: Option<String>,
 
-    /// Single sign-on: OIDC / GitHub / LDAP / SAML providers, `TASKCRAFT_DISABLE_PASSWORD_LOGIN`.
+    /// Single sign-on: OIDC / GitHub / LDAP / SAML providers, `_PROTECT_TASKCRAFT_DISABLE_PASSWORD_LOGIN_`.
     #[command(flatten)]
     pub sso: crate::sso::SsoConfig,
 
@@ -140,13 +144,22 @@ pub struct Config {
     pub smtp_url: Option<String>,
 
     /// Sender of e-mails.
-    #[arg(long, env = "TASKCRAFT_MAIL_FROM", default_value = "TaskCraft <taskcraft@localhost>")]
+    #[arg(long, env = "TASKCRAFT_MAIL_FROM", default_value = "PMS <pms@localhost>")]
     pub mail_from: String,
 
-    /// E-mail in: `TASKCRAFT_IMAP_URL` (a mailbox to read), `TASKCRAFT_MAIL_IN_TOKEN` (the HTTP
+    /// E-mail in: `_PROTECT_TASKCRAFT_IMAP_URL_` (a mailbox to read), `_PROTECT_TASKCRAFT_MAIL_IN_TOKEN_` (the HTTP
     /// endpoint for mail servers).
     #[command(flatten)]
     pub mail_in: crate::mail_in::MailInConfig,
+
+    /// Optional HRM connector: URL of a JSON endpoint returning employee records
+    /// (`[...]` or `{"users": [...]}`). Disabled when empty.
+    #[arg(long, env = "_PROTECT_TASKCRAFT_HRM_URL_")]
+    pub hrm_url: Option<String>,
+
+    /// Bearer token sent to the HRM connector (optional).
+    #[arg(long, env = "_PROTECT_TASKCRAFT_HRM_TOKEN_", hide_env_values = true)]
+    pub hrm_token: Option<String>,
 }
 
 impl Config {

@@ -550,7 +550,7 @@ async fn chat_channels_get_readable_messages() {
     let h = post(&c, app.url("/admin/webhooks"), json!({"url": url, "events": ["issue.created", "comment.created"], "format": "slack"})).await;
     let test = post(&c, app.url(&format!("/admin/webhooks/{}/test", h["id"].as_str().unwrap())), json!({})).await;
     assert_eq!(test["ok"], true, "{test}");
-    assert_eq!(got.lock().unwrap()[0]["text"], "TaskCraft can post to this channel.");
+    assert_eq!(got.lock().unwrap()[0]["text"], "PMS can post to this channel.");
     let key = post(&c, app.url("/issues"), json!({"projectKey": "WEB", "title": "Checkout <broken>"})).await["key"].as_str().unwrap().to_string();
     let msgs = wait_for(2).await;
     let text = msgs[1]["text"].as_str().unwrap();

@@ -107,7 +107,7 @@ async fn attachment(state: &AppState, id: Uuid) -> ApiResult<(Uuid, String, Stri
 }
 
 /// Images, PDFs, video and plain text show in the browser; everything else downloads. Files
-/// never run as part of TaskCraft (sandboxed, no sniffing).
+/// never run as part of PMS (sandboxed, no sniffing).
 pub async fn download(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Response> {
     let (issue, name, mime, key, size) = attachment(&state, id).await?;
     issue_for(&state, &user, &issue.to_string(), Role::Viewer).await?;

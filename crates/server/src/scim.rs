@@ -1,5 +1,5 @@
 //! SCIM 2.0 provisioning (RFC 7643 / 7644) at `/scim/v2`: an identity provider creates, updates
-//! and deactivates people and keeps groups — TaskCraft's teams — in step, without waiting for
+//! and deactivates people and keeps groups — PMS's teams — in step, without waiting for
 //! anyone to sign in.
 //!
 //! Each identity provider gets a bearer token from an admin (`/api/admin/scim`). A token sees the
@@ -170,7 +170,7 @@ async fn service_provider_config(State(state): State<AppState>, headers: HeaderM
         StatusCode::OK,
         json!({
             "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
-            "documentationUri": "https://github.com/ortic/TaskCraft/blob/master/docs/admin-guide.md",
+            "documentationUri": "https://github.com/ortic/PMS/blob/master/docs/admin-guide.md",
             "patch": {"supported": true},
             "bulk": {"supported": false, "maxOperations": 0, "maxPayloadSize": 0},
             "filter": {"supported": true, "maxResults": MAX_PAGE},
@@ -1007,7 +1007,7 @@ async fn patch_group(State(state): State<AppState>, headers: HeaderMap, Path(id)
                     }
                 }
                 ("remove", None) => return Err(ScimError::new(StatusCode::BAD_REQUEST, Some("noTarget"), "remove needs a path")),
-                // attributes TaskCraft doesn't keep
+                // attributes PMS doesn't keep
                 _ => {}
             }
         }

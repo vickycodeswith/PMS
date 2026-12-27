@@ -4,17 +4,16 @@ import { t } from '../i18n'
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LayoutDashboard, Plus, Pencil, Trash, ArrowUp, ArrowDown, Maximize2, Minimize2, Share2, Check, ExternalLink } from 'lucide-react'
+import { LayoutDashboard, Plus, Pencil, Trash, Check, ExternalLink, Share2, ArrowUp, ArrowDown, Minimize2, Maximize2 } from 'lucide-react'
 import { api, ago, duration, qs, PRIORITIES, type HistoryEvent, type Issue } from '../api'
-import { Avatar, BotAvatar, Confirm, Empty, ErrorBox, Loading, Modal, useMe, useProject, useProjects, useToast } from '../ui'
+import { Avatar, BotAvatar, Empty, Loading, Modal, useMe, useProject, useProjects, useToast, StatCard, ErrorBox, Confirm } from '../ui'
 import { PriorityIcon, TypeIcon, priorityLabel } from '../icons'
-import { BarList, CATEGORY_COLOR, SERIES } from '../components/charts'
 import { RichView } from '../components/Editor'
+import { BarList, CATEGORY_COLOR, SERIES } from '../components/charts'
+import { BurndownReport, CreatedReport, FlowReport, VelocityReport } from "./Reports"
 import { describeEvent } from '../components/IssueView'
 import { useOpenIssue } from '../components/Layout'
 import { IssueLine } from './Home'
-import { BurndownReport, CreatedReport, FlowReport, VelocityReport } from './Reports'
-import './Reports.css'
 
 type WidgetType = 'issues' | 'count' | 'breakdown' | 'burndown' | 'velocity' | 'flow' | 'created' | 'activity' | 'mywork' | 'note' | 'customertime'
 
@@ -58,7 +57,7 @@ const BY: { id: string; label: () => string }[] = [
   { id: 'type', label: () => t('Type') },
   { id: 'project', label: () => t('Project') },
   { id: 'labels', label: () => t('Labels') },
-  { id: 'sprint', label: () => t('Sprint') },
+  { id: 'sprint', label: () => t('Sprint') }
 ]
 
 const needsProject = (w: WidgetType) => ['burndown', 'velocity', 'flow', 'created'].includes(w)
@@ -76,12 +75,11 @@ function DashboardList() {
   const [name, setName] = useState('')
   return (
     <div className="page">
-      <div className="page-head">
+      <header className="page-head">
         <h1><LayoutDashboard size={22} /> {t('Dashboards')}</h1>
-      </div>
+      </header>
       <form
-        className="row"
-        style={{ marginBottom: 16, maxWidth: 520 }}
+        className="form-new"
         onSubmit={async (e) => {
           e.preventDefault()
           if (!name.trim()) return
@@ -97,16 +95,20 @@ function DashboardList() {
         <button className="btn btn-primary" disabled={!name.trim()}><Plus size={15} /> {t('Create')}</button>
       </form>
       {list.isLoading && <Loading />}
-      {list.data?.length === 0 && <Empty icon={<LayoutDashboard size={32} />} title={t('No dashboards yet')}>{t('A dashboard puts lists, counts and charts from all your projects on one page.')}</Empty>}
-      <div className="grid-cards">
+      {list.data?.length === 0 && (
+        <Empty icon={<LayoutDashboard size={32} />} title={t('No dashboards yet')}>{t('A dashboard puts lists, counts and charts from all your projects on one page.')}</Empty>
+      )}
+      <div className="project-grid">
         {list.data?.map((d) => (
           <Link key={d.id} to={`/dashboards/${d.id}`} className="project-card">
-            <div className="row">
+            <div className="project-header">
               <LayoutDashboard size={20} />
-              <strong style={{ flex: 1 }}>{d.name}</strong>
+              <strong className="dash-name">{d.name}</strong>
               {d.shared && <span className="badge"><Share2 size={11} /> {t('shared')}</span>}
             </div>
-            <div className="faint small">{t('{count} widgets', { count: d.widgets.length })} · {d.mine ? t('mine') : d.ownerName} · {ago(d.updatedAt)}</div>
+            <div className="project-meta">
+              {t('{count} widgets', { count: d.widgets.length })} · {d.mine ? t('mine') : d.ownerName} · {ago(d.updatedAt)}
+            </div>
           </Link>
         ))}
       </div>
@@ -289,10 +291,7 @@ function IssuesWidget({ query, limit }: { query: string; limit: number }) {
 function CountWidget({ query, tone }: { query: string; tone?: 'danger' | 'success' }) {
   const q = useQuery({ queryKey: ['search', 'count', query], queryFn: () => api.get<{ total: number }>(`/search${qs({ q: query, limit: 1 })}`) })
   return (
-    <Link to={`/search?q=${encodeURIComponent(query)}`} className="dash-count" style={{ color: tone === 'danger' && q.data?.total ? 'var(--danger)' : tone === 'success' ? 'var(--success)' : 'var(--text)' }}>
-      {q.isLoading ? '…' : (q.data?.total ?? '–')}
-      <span className="faint small" style={{ fontFamily: 'var(--mono)' }}>{query}</span>
-    </Link>
+    <StatCard value={q.isLoading ? '…' : (q.data?.total ?? '–')} label={t('Count')} tone={tone === 'danger' && q.data?.total ? 'danger' : tone === 'success' ? 'success' : undefined} />
   )
 }
 
@@ -316,7 +315,7 @@ function BreakdownWidget({ query, by }: { query: string; by: string }) {
   const color = (g: Groups['groups'][number], i: number) =>
     by === 'status' || by === 'category' ? CATEGORY_COLOR[(g.extra ?? 'todo') as keyof typeof CATEGORY_COLOR] ?? SERIES[0] : SERIES[i % SERIES.length]
   return (
-    <div style={{ padding: '4px 12px 10px' }}>
+    <div className="breakdown-widget">
       <BarList
         summary={t('{count} issues by {field}', { count: q.data.total, field: BY.find((b) => b.id === by)?.label() ?? by })}
         nameHeader={BY.find((b) => b.id === by)?.label() ?? by}
@@ -388,7 +387,7 @@ function ActivityWidget({ project }: { project?: string }) {
   const open = useOpenIssue()
   if (q.isLoading) return <Loading />
   return (
-    <div style={{ padding: '4px 14px', maxHeight: 420, overflowY: 'auto' }}>
+    <div className="activity-widget">
       {(q.data ?? []).slice(0, 20).map((e) => (
         <div key={e.id} className="activity-item small">
           {e.actor ? <Avatar name={e.actor.name} id={e.actor.id} size={22} /> : e.new?.by ? <Avatar name={e.new.by} size={22} /> : <BotAvatar size={22} />}
