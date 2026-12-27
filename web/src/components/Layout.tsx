@@ -132,7 +132,7 @@ export default function Layout() {
           </div>
 
           <div className="search-wrapper">
-            <button type="button" className="search-trigger" onClick={() => setPalette(true)} aria-label={t('Global search (Ctrl+K)')}>
+            <button type="button" className="search-trigger" onClick={() => setPalette(true)}>
               <Search size={15} aria-hidden />
               <span className="search-label">{t('Search issues, projects, actions…')}</span>
               <span className="spacer" />

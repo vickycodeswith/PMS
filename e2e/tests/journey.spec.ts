@@ -20,7 +20,7 @@ test('setup with sample data', async ({ page }) => {
   await page.getByLabel('Workspace name').fill('Acme')
   await page.getByLabel('Your name').fill('Olivia Owner')
   await page.getByLabel('E-mail').fill(OWNER.email)
-  await page.getByLabel('Password').fill(OWNER.password)
+  await page.getByLabel('Password', { exact: true }).fill(OWNER.password)
   await page.getByRole('button', { name: 'Create workspace' }).click()
   await expect(page.getByRole('heading', { name: /Olivia/ })).toBeVisible({ timeout: 60_000 })
   await expect(page.getByRole('link', { name: /Web Platform/ }).first()).toBeVisible()
@@ -30,7 +30,7 @@ test('setup with sample data', async ({ page }) => {
 async function login(page: Page) {
   await page.goto('/login')
   await page.getByLabel('E-mail').fill(OWNER.email)
-  await page.getByLabel('Password').fill(OWNER.password)
+  await page.getByLabel('Password', { exact: true }).fill(OWNER.password)
   await page.getByRole('button', { name: 'Log in' }).click()
   await expect(page.getByRole('heading', { name: /Olivia/ })).toBeVisible()
 }
@@ -612,6 +612,7 @@ test('customers: a project belongs to one, time is reported and priced per custo
   await page.getByLabel('Customer').selectOption({ label: 'Acme Ltd (C-1001)' })
   await page.getByRole('button', { name: /^Save/ }).first().click()
   await expect(page.getByLabel('Customer')).toHaveValue(acme)
+
   // log time on one of its issues: the project's customer is the default
   const key = await page.evaluate(async () => {
     const r = await fetch('/api/issues', { method: 'POST', headers: { 'content-type': 'application/json', 'x-taskcraft': '1' }, body: JSON.stringify({ projectKey: 'OPS', title: 'Billable work' }) })
@@ -622,8 +623,20 @@ test('customers: a project belongs to one, time is reported and priced per custo
   await expect(page.getByLabel('Customer')).toContainText('For Acme Ltd (the project’s)')
   await page.getByLabel('Time spent').fill('2h')
   await page.getByLabel('Billable').check()
+  const worklogResponse = page.waitForResponse((response) =>
+    response.url().includes(`/api/issues/${key}/worklogs`) &&
+    response.request().method() === 'POST'
+  )
+
   await page.getByRole('button', { name: 'Log time' }).click()
-  await expect(page.getByText('billable').first()).toBeVisible()
+
+  const savedWorklog = await worklogResponse
+  expect(savedWorklog.status()).toBe(201)
+  expect(await savedWorklog.json()).toMatchObject({ minutes: 120 })
+
+  await expect(page.locator('table.list')).toContainText('2h')
+  await expect(page.locator('table.list')).toContainText('billable')
+
   // rates and the currency
   await page.goto('/admin/time')
   await page.getByLabel('Currency').fill('CHF')
