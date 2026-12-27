@@ -1,9 +1,9 @@
 //! A project export: one project with everything in it — its workflow, issue types, releases,
 //! components, sprints, fields, issues with their history, comments, time logs, watchers,
-//! links between its issues, and the files — in a `.zip` another TaskCraft imports
+//! links between its issues, and the files — in a `.zip` another PMS imports
 //! (*Administration → Import*), next to the backup of a whole workspace.
 //!
-//! The zip holds `taskcraft-project.json` (the import [`Model`], texts as TaskCraft documents)
+//! The zip holds `taskcraft-project.json` (the import [`Model`], texts as PMS documents)
 //! and the files as `files/<attachment id>`. People are matched by e-mail address on import.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -604,11 +604,11 @@ impl Export {
     pub fn open(path: &FsPath) -> anyhow::Result<(Export, Model)> {
         let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
         let envelope: Envelope = {
-            let entry = archive.by_name(ENTRY).map_err(|_| anyhow::anyhow!("that's not a TaskCraft project export ({ENTRY} is missing)"))?;
+            let entry = archive.by_name(ENTRY).map_err(|_| anyhow::anyhow!("that's not a PMS project export ({ENTRY} is missing)"))?;
             serde_json::from_reader(std::io::BufReader::new(entry)).map_err(|e| anyhow::anyhow!("{ENTRY} can't be read: {e}"))?
         };
-        anyhow::ensure!(envelope.format == FORMAT, "that's not a TaskCraft project export");
-        anyhow::ensure!(envelope.version <= VERSION, "this export comes from a newer TaskCraft (format {}): update this one first", envelope.version);
+        anyhow::ensure!(envelope.format == FORMAT, "that's not a PMS project export");
+        anyhow::ensure!(envelope.version <= VERSION, "this export comes from a newer PMS (format {}): update this one first", envelope.version);
         let mut files = HashMap::new();
         for i in 0..archive.len() {
             if let Some(Ok(name)) = archive.name_for_index(i)

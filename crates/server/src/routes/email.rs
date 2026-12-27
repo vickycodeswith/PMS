@@ -62,6 +62,45 @@ pub async fn send_invitation(state: &AppState, admin: &User, to: &str, name: &st
     queue(state, Mail { to: to.to_string(), subject, text, html, purpose: "invite" }).await
 }
 
+/// E-mails a verification link to a newly registered person (best effort; admins can also
+/// copy the link from Administration → Users when mail isn't configured).
+pub async fn send_verification(state: &AppState, workspace: Uuid, to: &str, name: &str, url: &str) -> bool {
+    if !state.mailer.enabled() {
+        return false;
+    }
+    let ws = workspace_name(state, workspace).await;
+    let l = lang_for(state, workspace, to, None).await;
+    let (subject, text, html) = crate::mail::verification_mail(l, &ws, name, url);
+    queue(state, Mail { to: to.to_string(), subject, text, html, purpose: "verify" }).await
+}
+
+/// The complete invitation e-mail shown to an admin for the manual Gmail workflow: recipient,
+/// subject and body with workspace, role, link and joining instructions.
+pub async fn invitation_content(state: &AppState, admin: &User, name: &str, email: &str, role: &str, url: &str) -> (String, String) {
+    let workspace = workspace_name(state, admin.workspace_id).await;
+    let role_label = match role {
+        "admin" | "owner" => "Admin",
+        "guest" => "Guest",
+        _ => "Member",
+    };
+    let subject = format!("{} invited you to join {} on TaskCraft", admin.name, workspace);
+    let text = format!(
+        "Hi {name},\n\n\
+         {inviter} invited you to join the {workspace} workspace on TaskCraft as {role_label}.\n\n\
+         Recipient: {email}\n\
+         Workspace: {workspace}\n\
+         Role: {role_label}\n\n\
+         Accept the invitation and set your password:\n{url}\n\n\
+         How to join:\n\
+         1. Open the invitation link above (it works once and expires in 7 days).\n\
+         2. Choose a password for your account.\n\
+         3. Sign in with your e-mail address and the password you chose.\n\n\
+         If you weren't expecting this invitation, you can ignore this e-mail.\n",
+        inviter = admin.name,
+    );
+    (subject, text)
+}
+
 /// E-mails a password-reset link an admin made (best effort).
 pub async fn send_reset_link(state: &AppState, admin: &User, to: &str, name: &str, url: &str) -> bool {
     if !state.mailer.enabled() {
@@ -150,9 +189,9 @@ pub async fn test(State(state): State<AppState>, CurrentUser(user): CurrentUser)
     let to = user.email.clone().filter(|e| !e.is_empty()).ok_or_else(|| ApiError::bad("your account has no e-mail address"))?;
     let l = crate::i18n::of_user(&state.db, user.id).await;
     let hi = tr(l, "Hi {name},", &[("name", &user.name)]);
-    let works = tr(l, "E-mail from TaskCraft works: this test was sent from {address}.", &[("address", state.config.base())]);
+    let works = tr(l, "E-mail from PMS works: this test was sent from {address}.", &[("address", state.config.base())]);
     let text = format!("{hi}\n\n{works}\n");
-    let subject = tr(l, "TaskCraft test e-mail", &[]);
+    let subject = tr(l, "PMS test e-mail", &[]);
     let html = crate::mail::layout(
         &subject,
         &format!("<p style=\"margin:0 0 12px\">{}</p><p style=\"margin:0\">{}</p>", crate::mail::esc(&hi), crate::mail::esc(&works)),

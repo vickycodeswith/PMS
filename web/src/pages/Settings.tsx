@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, BookOpen, CalendarDays, CalendarOff, Camera, Check, Contrast, Copy, Download, ExternalLink, KeyRound, Lock, Monitor, Moon, Palette, ShieldCheck, Sun, Trash, User } from 'lucide-react'
 import { api, ago, shortDate, type Me } from '../api'
-import { Avatar, Confirm, ErrorBox, Loading, useMe, useSetup, useToast } from '../ui'
+import { Avatar, Confirm, ErrorBox, Loading, PasswordInput, useMe, useSetup, useToast } from '../ui'
 import { providerName, type SignInMethods } from '../components/Sso'
 import { SecuritySettings } from '../components/Security'
 import { CalendarFeedsSettings } from '../components/CalendarFeeds'
@@ -384,16 +384,16 @@ function PasswordSection() {
         <div className="st-grid3">
           <div className="field">
             <label htmlFor="st-pw-cur">{t('Current password')}</label>
-            <input id="st-pw-cur" type="password" className="input" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" />
+            <PasswordInput id="st-pw-cur" value={current} onChange={setCurrent} autoComplete="current-password" />
           </div>
           <div className="field">
             <label htmlFor="st-pw-new">{t('New password')}</label>
-            <input id="st-pw-new" type="password" className="input" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} />
+            <PasswordInput id="st-pw-new" value={next} onChange={setNext} autoComplete="new-password" minLength={8} />
             <span className="field-hint">{t('At least 8 characters.')}</span>
           </div>
           <div className="field">
             <label htmlFor="st-pw-again">{t('Repeat new password')}</label>
-            <input id="st-pw-again" type="password" className={`input ${mismatch ? 'st-invalid' : ''}`} value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" aria-invalid={mismatch} />
+            <PasswordInput id="st-pw-again" className={mismatch ? 'st-invalid' : ''} value={again} onChange={setAgain} autoComplete="new-password" aria-invalid={mismatch} />
             {mismatch && <span className="field-hint st-hint-danger">{t('Doesn’t match yet.')}</span>}
           </div>
         </div>

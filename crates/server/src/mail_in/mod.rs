@@ -1,13 +1,13 @@
 //! E-mail in: issues and comments by e-mail, mostly for support trackers.
 //!
-//! Messages come from a mailbox TaskCraft reads every minute (`TASKCRAFT_IMAP_URL`, see
+//! Messages come from a mailbox PMS reads every minute (`TASKCRAFT_IMAP_URL_`, see
 //! [`imap`]) or from a mail server or service posting them to
-//! `POST /api/integrations/mail-in` (`TASKCRAFT_MAIL_IN_TOKEN`). Both end in [`receive`]:
+//! `POST /api/integrations/mail-in` (`TASKCRAFT_MAIL_IN_TOKEN_`). Both end in [`receive`]:
 //!
 //! - **Routing**: a project takes e-mail when its settings say so (`settings.mailIn`), at its
 //!   own address (`support@acme.com`) or at any address with `+KEY` (`tasks+SUP@acme.com`),
 //!   matched against To, Cc, Delivered-To, X-Original-To and Envelope-To.
-//! - **Replies** become comments: the issue is found by a Message-ID TaskCraft gave one of its
+//! - **Replies** become comments: the issue is found by a Message-ID PMS gave one of its
 //!   e-mails (In-Reply-To / References), by an earlier e-mail of the same conversation, or by
 //!   `[KEY-12]` in the subject. Quoted text and signatures are stripped.
 //! - **Everything else** becomes an issue of the project's default type (subject → title, text
@@ -51,17 +51,17 @@ const MAX_FAILURES: i64 = 3;
 /// Configuration (CLI flags or environment).
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct MailInConfig {
-    /// Mailbox TaskCraft reads every minute for e-mail in:
+    /// Mailbox PMS reads every minute for e-mail in:
     /// `imaps://user:password@imap.example.com/INBOX` (TLS, port 993),
     /// `imap://user:password@imap.example.com/INBOX?tls=starttls` (port 143), or `imap://…`
     /// unencrypted (local servers only). `?move=Folder` moves handled messages there instead of
     /// marking them read. URL-encode special characters in the password.
-    #[arg(long, env = "TASKCRAFT_IMAP_URL", hide_env_values = true)]
+    #[arg(long, env = "TASKCRAFT_IMAP_URL_", hide_env_values = true)]
     pub imap_url: Option<String>,
 
     /// Secret that mail servers and services send to `POST /api/integrations/mail-in`
     /// (`Authorization: Bearer …`, `X-TaskCraft-Token` or `?token=`). Unset: the endpoint is off.
-    #[arg(long, env = "TASKCRAFT_MAIL_IN_TOKEN", hide_env_values = true)]
+    #[arg(long, env = "TASKCRAFT_MAIL_IN_TOKEN_", hide_env_values = true)]
     pub mail_in_token: Option<String>,
 }
 
@@ -393,7 +393,7 @@ async fn person(state: &AppState, workspace: Uuid, email: &str) -> anyhow::Resul
     .await?)
 }
 
-/// Mail from TaskCraft itself or from a project's inbound address: never handled (loops).
+/// Mail from PMS itself or from a project's inbound address: never handled (loops).
 async fn from_us(state: &AppState, from: &str) -> anyhow::Result<bool> {
     if state.mailer.from_email() == from {
         return Ok(true);
@@ -657,7 +657,7 @@ async fn new_issue(state: &AppState, m: &Inbound, from: &str, project: &Project,
 
 // ---- e-mails to requesters -------------------------------------------------------------------
 
-/// A plain conversation e-mail (no TaskCraft branding: requesters don't know it).
+/// A plain conversation e-mail (no PMS branding: requesters don't know it).
 fn conversation_html(title: &str, body: &str, footer: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{}</title></head>\
@@ -818,7 +818,7 @@ pub fn spawn(state: &AppState) {
         None => None,
         Some(Ok(t)) => Some(t),
         Some(Err(e)) => {
-            tracing::error!("TASKCRAFT_IMAP_URL: {e}; not reading mail");
+            tracing::error!("TASKCRAFT_IMAP_URL_: {e}; not reading mail");
             None
         }
     };

@@ -72,17 +72,228 @@ export interface User {
   photo?: string | null
 }
 
+export interface MeetingPolicy {
+  allowMemberCompanyMeetings?: boolean
+  allowMemberProjectMeetings?: boolean
+  allowParticipantMinutes?: boolean
+}
+
 export interface Me {
   canCreateProjects?: boolean
   adminOnlyProjectCreation?: boolean
   user: User | null
   profile?: { title: string | null; locale: string | null; timezone: string | null }
   preferences?: Record<string, any>
-  workspace: { id: string; name: string; accentColor?: string | null; defaultLanguage?: string | null; weekStart?: string | null; retention?: Record<string, number> | null; uploads?: { blockedTypes?: string[]; maxMb?: number | null } | null; virusScanning?: boolean; maxUploadMb?: number; timer?: { rounding: number; reminderHours: number }; timeZone?: string | null; dateFormat?: DateFormat | null; announcement?: Announcement | null; features?: Partial<Record<Feature, boolean>>; logo?: string | null; favicon?: string; ai?: boolean; aiSetup?: { provider: 'anthropic' | 'openai-compatible'; model: string; local: boolean } | null } | null
+  workspace: { id: string; name: string; accentColor?: string | null; defaultLanguage?: string | null; weekStart?: string | null; retention?: Record<string, number> | null; uploads?: { blockedTypes?: string[]; maxMb?: number | null } | null; virusScanning?: boolean; maxUploadMb?: number; timer?: { rounding: number; reminderHours: number }; timeZone?: string | null; dateFormat?: DateFormat | null; announcement?: Announcement | null; features?: Partial<Record<Feature, boolean>>; logo?: string | null; favicon?: string; ai?: boolean; aiSetup?: { provider: 'anthropic' | 'openai-compatible'; model: string; local: boolean } | null; meetings?: MeetingPolicy | null } | null
   wikicraft?: { url: string | null; connected: boolean; personal: boolean }
   baseUrl?: string
   /** the workspace requires two-factor authentication and this person hasn't set it up */
   mustSetUpTwoFactor?: boolean
+  /** an administrator chose a temporary password; the person must choose their own before using TaskCraft */
+  mustChangePassword?: boolean
+  emailVerified?: boolean
+  /** effective meeting creation permissions for this person */
+  canCreateCompanyMeetings?: boolean
+  canCreateProjectMeetings?: boolean
+}
+
+/** The complete invitation message the admin sends manually (Gmail compose, copy/paste). */
+export interface InvitationContent {
+  to: string
+  subject: string
+  body: string
+  url: string
+  role: string
+  expiresAt?: string | null
+}
+
+/** Optional employee profile stored next to a TaskCraft user (no duplicate identity). */
+export interface Employee {
+  userId: string
+  name: string
+  email: string | null
+  role: string
+  userStatus: string
+  hasProfile: boolean
+  employeeNumber: string | null
+  department: string | null
+  designation: string | null
+  employmentType: 'full_time' | 'part_time' | 'contract' | 'intern'
+  managerId: string | null
+  managerName: string | null
+  joiningDate: string | null
+  employmentStatus: 'active' | 'on_leave' | 'terminated'
+  canCreateCompanyMeetings: boolean
+  hrmExternalId: string | null
+  hrmSyncedAt: string | null
+}
+
+export interface HrmStatus {
+  enabled: boolean
+  source: string
+  explanation: string
+  contract: { format: string; fields: string[] }
+}
+
+export interface HrmImportResult {
+  created: number
+  updated: number
+  skipped: number
+  duplicates: number
+  errors: { row?: number; email?: string; name?: string; error: string }[]
+  invitations: { id: string; name: string; email: string; url: string; invitation: InvitationContent }[]
+}
+
+// ---- Meeting minutes (MoM) ----
+
+export type MeetingType = 'project' | 'company'
+export type MeetingStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled'
+export type MeetingAttendance = 'invited' | 'accepted' | 'declined' | 'attended' | 'absent'
+export type ActionPriority = 'low' | 'medium' | 'high' | 'urgent'
+export type ActionStatus = 'open' | 'in_progress' | 'completed' | 'cancelled'
+export type MeetingView = 'all' | 'project' | 'company' | 'upcoming' | 'completed' | 'cancelled'
+
+export interface MeetingProjectRef {
+  id: string
+  key: string
+  name: string
+}
+
+export interface MeetingTimeFields {
+  date: string
+  startTime: string
+  endTime: string
+  endDate: string
+  durationSeconds: number
+  durationMinutes: number
+  startAt: string
+  endAt: string
+}
+
+export interface MeetingSummary extends MeetingTimeFields {
+  id: string
+  meetingType: MeetingType
+  title: string
+  description: string | null
+  location: string | null
+  status: MeetingStatus
+  organizerId: string | null
+  organizer: Named | null
+  project: MeetingProjectRef | null
+  participantCount: number
+  actionCount: number
+  actionDone: number
+  canManage: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MeetingParticipant {
+  userId: string
+  name: string
+  email: string | null
+  role: string
+  attendance: MeetingAttendance
+  addedAt: string
+}
+
+export interface MeetingAttachment {
+  id: string
+  name: string
+  mime: string
+  size: number
+  discussionId: string | null
+  uploadedBy: Named | null
+  createdAt: string
+  url: string
+}
+
+export interface MeetingDecision {
+  id: string
+  title: string
+  details: string
+  relatedDiscussionId: string | null
+  decidedAt: string
+  createdBy: Named | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MeetingActionItem {
+  id: string
+  title: string
+  description: string
+  assignee: { id: string; name: string | null; email?: string | null }
+  assigneeId: string
+  assigneeName?: string | null
+  assigneeEmail?: string | null
+  dueDate: string | null
+  priority: ActionPriority
+  status: ActionStatus
+  issueId: string | null
+  issue: { id: string; key: string; title: string } | null
+  relatedDiscussionId: string | null
+  completedAt: string | null
+  createdBy: Named | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MeetingDiscussion {
+  id: string
+  title: string
+  details: string
+  position: number
+  discussionAt: string
+  responsibleId: string | null
+  responsible: Named | null
+  createdBy: Named | null
+  createdAt: string
+  updatedAt: string
+  attachments: MeetingAttachment[]
+  decisions: MeetingDecision[]
+  actionItems: MeetingActionItem[]
+}
+
+export interface MeetingEvent {
+  id: string
+  actorId: string | null
+  actor: Named | null
+  action: string
+  data: any
+  createdAt: string
+}
+
+export interface MeetingPermissions {
+  canEdit: boolean
+  canManageParticipants: boolean
+  canManageMinutes: boolean
+  canDelete: boolean
+  canUpdateOwnAttendance: boolean
+  isParticipant: boolean
+}
+
+export interface MeetingDetail extends MeetingTimeFields {
+  id: string
+  meetingType: MeetingType
+  title: string
+  description: string | null
+  location: string | null
+  status: MeetingStatus
+  timeZone: string
+  organizerId: string | null
+  organizer: Named | null
+  project: MeetingProjectRef | null
+  createdBy: string | null
+  createdAt: string
+  updatedAt: string
+  participants: MeetingParticipant[]
+  discussions: MeetingDiscussion[]
+  decisions: MeetingDecision[]
+  actionItems: MeetingActionItem[]
+  attachments: MeetingAttachment[]
+  events: MeetingEvent[]
+  permissions: MeetingPermissions
 }
 
 export interface Named {
@@ -373,7 +584,7 @@ export interface Project extends ProjectSummary {
   statuses: Status[]
   types: IssueType[]
   versions: Version[]
-  components: { id: string; name: string; description: string | null; leadId: string | null }[]
+  components: { id: string; name: string; description: string | null; leadId: string | null; color: string | null }[]
   fields: CustomField[]
   sprints: Sprint[]
   boards: { id: string; name: string; kind: 'kanban' | 'scrum' }[]
@@ -646,4 +857,21 @@ export function may(project: Project, action: ProjectAction): boolean {
   if (set === 'nobody') return false
   const rank = { none: 0, viewer: 1, member: 2, admin: 3 }
   return rank[project.role] >= rank[set === 'admin' ? 'admin' : 'member']
+}
+
+/** A mail.google.com compose URL with every parameter URL-encoded (manual Gmail invitations). */
+export function gmailComposeUrl(invite: { to: string; subject: string; body: string }): string {
+  const enc = encodeURIComponent
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(invite.to)}&su=${enc(invite.subject)}&body=${enc(invite.body)}`
+}
+
+/** Mirrors the server's strong-password rule for new registrations and admin-set passwords. */
+export function validateStrongPassword(password: string): string | null {
+  if (password.length < 8) return 'The password must be at least 8 characters.'
+  if (password.length > 512) return 'The password is too long.'
+  const hasLetter = /\p{L}/u.test(password)
+  const hasDigit = /[0-9]/.test(password)
+  const hasSymbol = /[^\p{L}\p{N}\s]/u.test(password)
+  if (!hasLetter || !(hasDigit || hasSymbol)) return 'The password must include letters and numbers or symbols.'
+  return null
 }

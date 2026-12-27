@@ -269,7 +269,7 @@ fn inline<'a>(n: Ast<'a>, marks: &[Value], out: &mut Vec<Value>) {
         }
         NodeValue::Image(l) => {
             let alt = inlines(n, &[]).iter().filter_map(|v| v["text"].as_str().map(str::to_string)).collect::<String>();
-            // pictures shown inline are files of TaskCraft; others stay links (no tracking pixels)
+            // pictures shown inline are files of PMS; others stay links (no tracking pixels)
             if is_attachment(&l.url) {
                 out.push(json!({"type": "image", "attrs": {"src": l.url.trim(), "alt": alt}}));
             } else if safe_href(&l.url) {
@@ -280,13 +280,13 @@ fn inline<'a>(n: Ast<'a>, marks: &[Value], out: &mut Vec<Value>) {
     }
 }
 
-/// Whether `src` is a file attached in TaskCraft (`/api/attachments/<id>`), the only pictures
+/// Whether `src` is a file attached in PMS (`/api/attachments/<id>`), the only pictures
 /// rich text shows.
 pub fn is_attachment(src: &str) -> bool {
     src.trim().strip_prefix("/api/attachments/").is_some_and(|id| Uuid::parse_str(id).is_ok())
 }
 
-/// Links may go to the web, mail or paths in TaskCraft (never `javascript:` and the like).
+/// Links may go to the web, mail or paths in PMS (never `javascript:` and the like).
 pub fn safe_href(h: &str) -> bool {
     let l = h.trim().to_ascii_lowercase();
     l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:") || (l.starts_with('/') && !l.starts_with("//")) || l.starts_with('#')

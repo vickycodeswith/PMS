@@ -5,11 +5,13 @@ pub mod boards;
 pub mod comments;
 pub mod dashboards;
 pub mod email;
+pub mod employees;
 pub mod git;
 pub mod import;
 pub mod integrations;
 pub mod issues;
 pub mod mail_in;
+pub mod meetings;
 pub mod moves;
 pub mod openapi;
 pub mod passkeys;
@@ -59,6 +61,9 @@ pub fn api() -> Router<AppState> {
         // setup, sign-in, account
         .route("/setup", get(auth::setup_status).post(auth::setup))
         .route("/auth/login", post(auth::login))
+        .route("/auth/register", post(auth::register))
+        .route("/auth/verify-email", post(auth::verify_email))
+        .route("/auth/resend-verification", post(auth::resend_verification))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/link", get(auth::link_info).post(auth::link_accept))
         .route("/auth/forgot", post(email::forgot))
@@ -94,6 +99,30 @@ pub fn api() -> Router<AppState> {
         .route("/users/{id}", patch(users::update).delete(users::remove))
         .route("/users/{id}/export", get(users::export))
         .route("/users/{id}/link", post(users::reset_link))
+        .route("/users/{id}/invitation/resend", post(users::resend_invitation))
+        .route("/users/{id}/invitation", delete(users::revoke_invitation))
+        .route("/users/{id}/verification-link", post(users::verification_link))
+        // employees, HRM
+        .route("/employees", get(employees::list))
+        .route("/employees/{user_id}", put(employees::upsert))
+        .route("/hrm/status", get(employees::hrm_status))
+        .route("/hrm/import", post(employees::hrm_import))
+        // meeting minutes
+        .route("/meetings", get(meetings::list).post(meetings::create))
+        .route("/meetings/{id}", get(meetings::get).patch(meetings::update).delete(meetings::delete))
+        .route("/meetings/{id}/participants", put(meetings::set_participants))
+        .route("/meetings/{id}/participants/{user_id}", patch(meetings::set_attendance))
+        .route("/meetings/{id}/discussions", post(meetings::create_discussion))
+        .route("/meetings/{id}/discussions/order", put(meetings::order_discussions))
+        .route("/meetings/{id}/discussions/{discussion_id}", patch(meetings::update_discussion).delete(meetings::delete_discussion))
+        .route("/meetings/{id}/decisions", post(meetings::create_decision))
+        .route("/meetings/{id}/decisions/{decision_id}", patch(meetings::update_decision).delete(meetings::delete_decision))
+        .route("/meetings/{id}/actions", post(meetings::create_action))
+        .route("/meetings/{id}/actions/{action_id}", patch(meetings::update_action).delete(meetings::delete_action))
+        .route("/meetings/{id}/actions/{action_id}/issue", post(meetings::create_action_issue))
+        .route("/meetings/{id}/attachments", post(meetings::upload_attachment))
+        .route("/meetings/{id}/minutes.md", get(meetings::minutes_markdown))
+        .route("/meeting-attachments/{id}", get(meetings::download_attachment).delete(meetings::delete_attachment))
         .route("/teams", get(users::teams).post(users::create_team))
         .route("/teams/{id}", patch(users::update_team).delete(users::delete_team))
         // projects and their configuration

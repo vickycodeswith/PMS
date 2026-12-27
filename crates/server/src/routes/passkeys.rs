@@ -211,7 +211,7 @@ pub async fn has_passkey(state: &AppState, user: Uuid) -> ApiResult<bool> {
 }
 
 /// Options for `navigator.credentials.get()`: for one person's passkeys (second step), or any
-/// passkey of this TaskCraft with the person verified (sign-in without a password).
+/// passkey of this PMS with the person verified (sign-in without a password).
 pub async fn request_options(state: &AppState, user: Option<Uuid>, challenge: &[u8]) -> ApiResult<Value> {
     let allow: Vec<(Vec<u8>, Vec<String>)> = match user {
         Some(u) => sqlx::query_as("SELECT credential_id, transports FROM passkeys WHERE user_id = $1").bind(u).fetch_all(&state.db).await?,

@@ -27,10 +27,10 @@ export default function Projects() {
   shown.filter((p) => !p.parentId || !shown.some((x) => x.id === p.parentId)).forEach(place)
   return (
     <div className="page">
-      <div className="page-head">
+      <header className="page-head">
         <h1>{t('Projects')}</h1>
         <span className="spacer" />
-        <input className="input" style={{ width: 220 }} placeholder={t('Filter projects…')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Filter projects')} />
+        <input className="input" style={{ width: 240 }} placeholder={t('Filter projects…')} value={q} onChange={(e) => setQ(e.target.value)} aria-label={t('Filter projects')} />
         <button className={`btn ${archived ? 'active' : ''}`} onClick={() => setArchived((a) => !a)}><Archive size={15} /> {t('Archived')}</button>
         {admin && (
           <Link className="btn" to="/admin/import" title={t('Import a backup from another tracker')}><ArchiveRestore size={15} /> {t('Import')}</Link>
@@ -38,7 +38,7 @@ export default function Projects() {
         {me?.canCreateProjects && (
           <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={15} /> {t('Create project')}</button>
         )}
-      </div>
+      </header>
       {projects.isLoading && <Loading />}
       {projects.data && list.length === 0 && (
         <Empty icon={<Kanban size={34} />} title={archived ? t('No archived projects') : t('No projects yet')}>
@@ -50,15 +50,15 @@ export default function Projects() {
           )}
         </Empty>
       )}
-      <div className="grid-cards">
+      <div className="project-grid">
         {list.map((p) => {
           const total = (p.openCount ?? 0) + (p.doneCount ?? 0)
           const pct = total ? Math.round(((p.doneCount ?? 0) / total) * 100) : 0
           return (
             <Link key={p.id} to={`/projects/${p.key}`} className="project-card">
-              <div className="row">
+              <div className="project-header">
                 <ProjectIcon icon={p.icon} color={p.color} size={34} />
-                <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="project-info">
                   <div style={{ fontWeight: 650, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</div>
                   <div className="faint small">{p.key} · {p.kind === 'scrum' ? t('Scrum') : p.kind === 'kanban' ? t('Kanban') : t('Tracker')}</div>
                 </div>
@@ -78,14 +78,16 @@ export default function Projects() {
               {p.parentId && byId.get(p.parentId) && (
                 <div className="faint small row" style={{ gap: 4 }}><CornerDownRight size={12} aria-hidden /> {t('Part of {name}', { name: byId.get(p.parentId)!.name })}</div>
               )}
-              {p.description && <div className="muted small" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.description}</div>}
-              <div className="progress"><span className="p-done" style={{ width: `${pct}%` }} /></div>
-              <div className="row small faint">
-                <span>{t('{open} open · {done} done', { open: p.openCount ?? 0, done: p.doneCount ?? 0 })}</span>
-                <span className="spacer" />
-                {p.activeSprint && <span className="badge badge-accent">{p.activeSprint}</span>}
+              {p.description && <div className="project-description" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.description}</div>}
+              <div className="project-progress"><span className="progress"><span className="p-done" style={{ width: `${pct}%` }} /></span></div>
+              <div className="project-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+                <span className="faint small row" style={{ gap: 8 }}>
+                  <span>{t('{open} open · {done} done', { open: p.openCount ?? 0, done: p.doneCount ?? 0 })}</span>
+                  <span className="spacer" />
+                  {p.activeSprint && <span className="badge badge-accent">{p.activeSprint}</span>}
+                </span>
+                {p.leadName && <div className="faint small">{t('Lead: {name}', { name: p.leadName })}</div>}
               </div>
-              {p.leadName && <div className="faint small">{t('Lead: {name}', { name: p.leadName })}</div>}
             </Link>
           )
         })}

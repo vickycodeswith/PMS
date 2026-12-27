@@ -180,8 +180,8 @@ pub async fn backup(db: &PgPool, blobs: &dyn ObjectStore, out: &Path, with_files
         sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT version, description, checksum FROM public.{MIGRATIONS_TABLE} WHERE success ORDER BY version")))
             .fetch_all(&mut *tx)
             .await
-            .context("reading the schema version (is this a TaskCraft database?)")?;
-    ensure!(!migrations.is_empty(), "the database has no TaskCraft schema yet");
+            .context("reading the schema version (is this a PMS database?)")?;
+    ensure!(!migrations.is_empty(), "the database has no PMS schema yet");
     let mut tables = tables(&mut tx).await?;
     let mut summary = Summary { tables: tables.len(), ..Default::default() };
     for (i, t) in tables.iter_mut().enumerate() {
@@ -261,15 +261,15 @@ pub fn inspect(file: &Path) -> anyhow::Result<Manifest> {
 
 fn read_manifest<R: Read>(entries: &mut tar::Entries<'_, R>) -> anyhow::Result<Manifest> {
     let mut first = entries.next().context("the backup is empty")??;
-    ensure!(first.path()?.as_os_str() == "manifest.json", "not a TaskCraft backup (no manifest.json at the start)");
+    ensure!(first.path()?.as_os_str() == "manifest.json", "not a PMS backup (no manifest.json at the start)");
     let mut json = Vec::new();
     first.read_to_end(&mut json)?;
     let manifest: Manifest = serde_json::from_slice(&json).context("reading manifest.json")?;
-    ensure!(manifest.format == FORMAT, "unknown backup format {} (this TaskCraft reads format {FORMAT})", manifest.format);
+    ensure!(manifest.format == FORMAT, "unknown backup format {} (this PMS reads format {FORMAT})", manifest.format);
     Ok(manifest)
 }
 
-/// Removes everything TaskCraft keeps in the `public` schema: tables, functions, types.
+/// Removes everything PMS keeps in the `public` schema: tables, functions, types.
 async fn wipe(db: &PgPool) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     let tables: Vec<String> = sqlx::query_scalar("SELECT tablename::text FROM pg_tables WHERE schemaname = 'public'").fetch_all(&mut *tx).await?;
@@ -320,8 +320,8 @@ pub async fn restore(config: &Config, file: &Path, force: bool) -> anyhow::Resul
         let known = migrator.iter().find(|k| k.version == m.version && !k.migration_type.is_down_migration());
         match known {
             Some(k) if hex::encode(&*k.checksum) == m.checksum => {}
-            Some(_) => bail!("migration {} ({}) differs from this version's; restore with TaskCraft {}", m.version, m.description, manifest.app_version),
-            None => bail!("the backup comes from a newer TaskCraft ({}, migration {}); upgrade first", manifest.app_version, m.version),
+            Some(_) => bail!("migration {} ({}) differs from this version's; restore with PMS {}", m.version, m.description, manifest.app_version),
+            None => bail!("the backup comes from a newer PMS ({}, migration {}); upgrade first", manifest.app_version, m.version),
         }
     }
     let target = manifest.migrations.iter().map(|m| m.version).max().context("the backup has no schema version")?;

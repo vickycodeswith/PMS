@@ -4,7 +4,7 @@ use taskcraft::config::Config;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "taskcraft", version, about = "TaskCraft — self-hosted issue and project management")]
+#[command(name = "taskcraft", version, about = "PMS — self-hosted issue and project management")]
 struct Cli {
     #[command(flatten)]
     config: Config,
@@ -273,7 +273,7 @@ async fn main() -> anyhow::Result<()> {
             taskcraft::portal::spawn(&state);
             let app = taskcraft::routes::router(state.clone());
             let listener = tokio::net::TcpListener::bind(bind).await?;
-            tracing::info!("TaskCraft listening on http://{bind}; web app: {}", taskcraft::web_assets::source(&state.config.static_dir));
+            tracing::info!("PMS listening on http://{bind}; web app: {}", taskcraft::web_assets::source(&state.config.static_dir));
             // the peer's address is known (rate limits of the public portal pages)
             axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown(state)).await?;
         }

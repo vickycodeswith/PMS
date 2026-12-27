@@ -1,4 +1,4 @@
-//! Workspace settings beyond the name and colour: parts of TaskCraft a workspace can turn off
+//! Workspace settings beyond the name and colour: parts of PMS a workspace can turn off
 //! (`settings.features`), the default time zone and date format, an announcement for everyone,
 //! and the logo.
 
@@ -31,7 +31,7 @@ pub const FEATURES: [(&str, &str); 10] = [
     ("tests", "Test management"),
 ];
 
-/// Whether a part of TaskCraft is on in a workspace (everything is, unless turned off).
+/// Whether a part of PMS is on in a workspace (everything is, unless turned off).
 pub async fn on(state: &AppState, workspace: Uuid, feature: &str) -> bool {
     let off: Option<bool> = sqlx::query_scalar("SELECT (settings->'features'->>$2) = 'false' FROM workspaces WHERE id = $1")
         .bind(workspace)
@@ -261,7 +261,7 @@ pub fn favicon_url(settings: &Value) -> String {
     }
 }
 
-/// The logo's address for the web app (None: TaskCraft's own mark).
+/// The logo's address for the web app (None: PMS's own mark).
 pub fn logo_url(settings: &Value) -> Value {
     match settings["logo"]["at"].as_i64() {
         Some(v) => json!(format!("/api/workspace/logo?v={v}")),

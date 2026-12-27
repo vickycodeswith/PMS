@@ -104,7 +104,7 @@ pub async fn acs(State(state): State<AppState>, Path(id): Path<String>, headers:
     super::respond(&id, complete(&state, &p, c, &headers, form).await)
 }
 
-/// `GET /api/auth/sso/{id}/metadata` — SP metadata to register TaskCraft at the IdP.
+/// `GET /api/auth/sso/{id}/metadata` — SP metadata to register PMS at the IdP.
 pub async fn metadata(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let Some(Provider::Saml(c)) = super::find(&state, &id).cloned() else { return StatusCode::NOT_FOUND.into_response() };
     ([(header::CONTENT_TYPE, "application/samlmetadata+xml")], sp_metadata(&entity_id(&state, &c), &acs_url(&state, &c))).into_response()
@@ -131,7 +131,7 @@ async fn complete(state: &AppState, provider: &Provider, c: &SamlConfig, headers
     let key = form
         .relay_state
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| SignInError::Denied("IdP-initiated sign-in isn't supported; start the sign-in in TaskCraft".into()))?;
+        .ok_or_else(|| SignInError::Denied("IdP-initiated sign-in isn't supported; start the sign-in in PMS".into()))?;
     let pending: Pending = serde_json::from_value(super::take_state(state, &key, headers).await?)
         .map_err(|_| SignInError::Denied("the sign-in expired, please try again".into()))?;
     if pending.provider != c.common.id {

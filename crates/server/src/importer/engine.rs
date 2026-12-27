@@ -183,7 +183,7 @@ impl Names for Run<'_> {
     }
 }
 
-/// The TaskCraft priority of each source priority: by name, else by its place in the list.
+/// The PMS priority of each source priority: by name, else by its place in the list.
 fn priorities(m: &Model) -> HashMap<String, i16> {
     let mut list: Vec<(&String, &model::Priority)> = m.priorities.iter().collect();
     list.sort_by(|a, b| a.1.sequence.total_cmp(&b.1.sequence).then_with(|| id_order(a.0, b.0)));
@@ -346,7 +346,7 @@ impl<'a> Run<'a> {
                 (same.len() == 1).then(|| same[0])
             };
             let found = known.get(k).map(|id| (*id, existing.iter().find(|u| u.0 == *id).map(|u| u.1.clone()).unwrap_or_else(|| name.clone())));
-            // a TaskCraft export names people by their id: in the workspace it came from, they're still there
+            // a PMS export names people by their id: in the workspace it came from, they're still there
             let by_id = || {
                 let id: Uuid = k.parse().ok().filter(|_| self.m.source == super::taskcraft::SOURCE)?;
                 existing.iter().find(|u| u.0 == id)
@@ -501,7 +501,7 @@ impl<'a> Run<'a> {
         .bind(self.user.id)
         .bind({
             let mut settings = json!({"estimation": estimation, "workflow": "free", "template": template, "importedFrom": self.m.source});
-            // a TaskCraft export's own estimation and workflow
+            // a PMS export's own estimation and workflow
             for (k, allowed) in [("estimation", &["points", "hours"][..]), ("workflow", &["free", "restricted"][..])] {
                 if let Some(v) = src.settings.as_ref().and_then(|s| s[k].as_str()).filter(|v| allowed.contains(v)) {
                     settings[k] = json!(v);
@@ -1946,7 +1946,7 @@ impl<'a> Run<'a> {
             .bind(p.id)
             .execute(&mut **tx)
             .await?;
-            // a TaskCraft export's test cases, plans and runs (once: not into a project that has some)
+            // a PMS export's test cases, plans and runs (once: not into a project that has some)
             if let Some(tests) = &m.tests {
                 let issues: HashMap<String, Uuid> = self.targets.iter().map(|(k, t)| (k.clone(), t.id)).collect();
                 let versions: HashMap<String, Uuid> = p.versions.iter().map(|(k, v)| (k.clone(), v.0)).collect();

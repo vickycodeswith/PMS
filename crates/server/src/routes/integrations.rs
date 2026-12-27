@@ -1,4 +1,4 @@
-//! WikiCraft from TaskCraft's side: page search and lookups, a project's wiki space, linked
+//! WikiCraft from PMS's side: page search and lookups, a project's wiki space, linked
 //! pages with live titles, and pages written from issues, sprints and releases. Also the
 //! lookup WikiCraft uses to show which issues link a page.
 

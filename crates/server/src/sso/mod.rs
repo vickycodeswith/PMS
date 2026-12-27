@@ -1,9 +1,9 @@
 //! Single sign-on: OpenID Connect (Microsoft Entra ID, Google, GitLab, Okta, Keycloak,
 //! Authentik, …), GitHub (OAuth2), LDAP / Active Directory and SAML 2.0 (cargo feature `saml`).
 //!
-//! Providers are configured with `TASKCRAFT_AUTH_PROVIDERS` (JSON list) or
-//! `TASKCRAFT_AUTH_PROVIDERS_FILE`, plus shortcuts (`TASKCRAFT_OIDC_*`, `TASKCRAFT_GOOGLE_*`,
-//! `TASKCRAFT_MICROSOFT_*`). All of them end in [`sign_in`], which applies the same rules:
+//! Providers are configured with `_PROTECT__PROTECT_TASKCRAFT_AUTH_PROVIDERS__` (JSON list) or
+//! `_PROTECT__PROTECT_TASKCRAFT_AUTH_PROVIDERS___FILE`, plus shortcuts (`_PROTECT__PROTECT_TASKCRAFT_OIDC___*`, `_PROTECT__PROTECT_TASKCRAFT_GOOGLE___*`,
+//! `_PROTECT__PROTECT_TASKCRAFT_MICROSOFT___*`). All of them end in [`sign_in`], which applies the same rules:
 //! allowed e-mail domains, identity linking by (provider, subject), linking existing or invited
 //! accounts by trusted e-mail, just-in-time accounts and optional group → team sync.
 
@@ -47,7 +47,7 @@ pub struct Common {
     /// GitHub).
     #[serde(default)]
     pub auto_create: Option<bool>,
-    /// Mirror the provider's groups into TaskCraft teams.
+    /// Mirror the provider's groups into PMS teams.
     #[serde(default)]
     pub sync_groups: bool,
     /// Role of new accounts: `member` (default) or `guest`.
@@ -255,7 +255,7 @@ pub fn load(config: &SsoConfig) -> anyhow::Result<Vec<Provider>> {
         json = Some(std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?);
     }
     if let Some(j) = json.filter(|j| !j.trim().is_empty()) {
-        out.extend(serde_json::from_str::<Vec<Provider>>(&j).map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_AUTH_PROVIDERS: {e}"))?);
+        out.extend(serde_json::from_str::<Vec<Provider>>(&j).map_err(|e| anyhow::anyhow!("invalid _PROTECT__PROTECT_TASKCRAFT_AUTH_PROVIDERS__: {e}"))?);
     }
     // shortcuts
     if let (Some(issuer), Some(client_id)) = (nonempty(&config.oidc_issuer), nonempty(&config.oidc_client_id)) {
@@ -344,7 +344,7 @@ pub fn find<'a>(state: &'a AppState, id: &str) -> Option<&'a Provider> {
     state.providers.iter().find(|p| p.id() == id)
 }
 
-/// Whether local passwords sign in (`TASKCRAFT_DISABLE_PASSWORD_LOGIN` turns them off).
+/// Whether local passwords sign in (`_PROTECT__PROTECT_TASKCRAFT_DISABLE_PASSWORD_LOGIN__` turns them off).
 pub fn passwords_enabled(state: &AppState) -> bool {
     !state.config.sso.disable_password_login
 }
@@ -453,7 +453,7 @@ impl From<SignInError> for ApiError {
     }
 }
 
-/// Maps an external identity to a TaskCraft account (link, claim or create) and syncs teams.
+/// Maps an external identity to a PMS account (link, claim or create) and syncs teams.
 pub async fn sign_in(state: &AppState, provider: &Provider, ext: External) -> Result<Uuid, SignInError> {
     let common = provider.common();
     let email = ext.email.as_deref().map(|e| e.trim().to_lowercase()).filter(|e| e.contains('@') && e.len() <= 254);
@@ -515,7 +515,7 @@ pub async fn sign_in(state: &AppState, provider: &Provider, ext: External) -> Re
                 None => {
                     if !provider.auto_create() {
                         return Err(SignInError::Denied(format!(
-                            "there is no TaskCraft account for {}; ask an administrator to invite you",
+                            "there is no PMS account for {}; ask an administrator to invite you",
                             email.as_deref().unwrap_or("this identity")
                         )));
                     }

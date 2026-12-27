@@ -656,7 +656,7 @@ async fn directory_sign_ins_dont_take_over_admins_or_local_teams() {
 ///   -e SIMPLESAMLPHP_SP_ENTITY_ID=http://localhost:8790/api/auth/sso/okta/metadata \
 ///   -e SIMPLESAMLPHP_SP_ASSERTION_CONSUMER_SERVICE=http://localhost:8790/api/auth/sso/okta/acs \
 ///   kristophjunge/test-saml-idp
-/// # the image signs with RSA-SHA1 by default, which TaskCraft refuses; switch it to SHA-256:
+/// # the image signs with RSA-SHA1 by default, which PMS refuses; switch it to SHA-256:
 /// docker exec tc-saml-idp sed -i "s|//'signature.algorithm'|'signature.algorithm'|" \
 ///   /var/www/simplesamlphp/metadata/saml20-idp-hosted.php
 /// ```

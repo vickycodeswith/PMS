@@ -96,7 +96,7 @@ async fn totp_login_recovery_codes_sessions_and_admin_reset() {
     assert_eq!((s["enabled"].clone(), s["passkeys"].clone(), s["required"].clone()), (json!(false), json!(0), json!(false)));
     let (_, setup) = call(&app, &mia, Method::POST, "/me/mfa/setup", json!({})).await;
     let secret = setup["secret"].as_str().unwrap().to_string();
-    assert!(setup["uri"].as_str().unwrap().starts_with("otpauth://totp/TaskCraft:mia@example.com?secret="));
+    assert!(setup["uri"].as_str().unwrap().starts_with("otpauth://totp/PMS:mia@example.com?secret="));
     assert!(setup["qrSvg"].as_str().unwrap().contains("<svg"));
     assert_eq!(call(&app, &mia, Method::POST, "/me/mfa/enable", json!({"code": "12345"})).await.0, 400);
     let used = code_at(&secret, mfa::current_step());
@@ -384,7 +384,7 @@ async fn passkeys_as_second_step_and_without_a_password() {
     let (mia, mia_id) = app.user(&owner, "Mia", "mia@example.com", "member").await;
     let handle = b64(mia_id.parse::<uuid::Uuid>().unwrap().as_bytes());
 
-    // the options name this TaskCraft and the person (their id as the user handle)
+    // the options name this PMS and the person (their id as the user handle)
     let (_, opts) = call(&app, &mia, Method::POST, "/me/passkeys/options", json!({})).await;
     assert_eq!(opts["publicKey"]["rp"]["id"], "127.0.0.1");
     assert_eq!(opts["publicKey"]["user"]["id"], handle.as_str());

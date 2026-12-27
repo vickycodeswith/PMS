@@ -1,4 +1,4 @@
-# TaskCraft
+# PMS
 
 Self-hosted issue and project management with a **Rust backend**: boards and backlogs, sprints,
 timelines, an issue query language, reports computed from each issue's history, automation, and
@@ -7,7 +7,7 @@ documentation next to the work through [WikiCraft](https://github.com/ortic/Wiki
 One binary, PostgreSQL, optional S3. Built with the same stack as WikiCraft.
 
 **Guides**: [user guide](docs/user-guide.md) · [admin guide](docs/admin-guide.md) ·
-[migrating to TaskCraft](docs/migrating.md) · [translating](docs/translating.md)
+[migrating to PMS](docs/migrating.md) · [translating](docs/translating.md)
 
 ## Features
 
@@ -145,7 +145,7 @@ becomes an issue, a reply becomes a comment (matched by the conversation or `[SU
 subject, quoted text and signatures left out), files become attachments. People act with their own
 permissions; support trackers can let anyone write: the sender becomes the issue's **requester**,
 gets an acknowledgement, and comments marked for them go out by e-mail, so the conversation goes
-on by mail. Auto-replies, bulk mail, bounces and loops are kept out. TaskCraft reads an IMAP
+on by mail. Auto-replies, bulk mail, bounces and loops are kept out. PMS reads an IMAP
 mailbox or takes messages from your mail server. See [E-mail in](#e-mail-in).
 
 **Service desk portal**: requesters follow their requests on a small portal of their own — they
@@ -199,7 +199,7 @@ the database, no AI needed.
 and people assign them issues or mention them in comments. A runner you operate
 (`taskcraft-runner`) works on a checkout and hands the result back: a branch and a **draft pull
 request** linked to the issue, or an answer in a comment. The runner never holds the Git token
-or the model key — it gets the source and asks the model through TaskCraft, with a token for
+or the model key — it gets the source and asks the model through PMS, with a token for
 one run. Agents are accounts of their own (they see what their roles allow), start in a testing
 mode, and their runs show on the issue with a live log and *Stop*. See
 [docs/agents.md](docs/agents.md).
@@ -229,7 +229,7 @@ who sees an issue; **private issues**: security levels per project (by role, tea
 default for new issues) — an issue with one is seen only by those, project admins and its
 reporter, creator and assignee, and doesn't show up anywhere for anyone else; comments
 restricted to members, project admins or a team; **personal data**: everyone downloads what
-TaskCraft keeps about them (admins for anyone), and **retention** rules for the trash, the audit
+PMS keeps about them (admins for anyone), and **retention** rules for the trash, the audit
 log, e-mail logs and read notifications; **upload rules**: blocked file types, a size limit and
 virus scanning with ClamAV for files from the app, the portal and e-mail; invitations and password-reset links;
 teams; personal API tokens (read-only or read/write); signed webhooks, or readable messages for
@@ -252,34 +252,34 @@ their phone. See [Security](#security) below.
 
 ## WikiCraft integration
 
-TaskCraft and WikiCraft work as a pair:
+PMS and WikiCraft work as a pair:
 
-- **In TaskCraft**: link wiki pages to issues (their titles and spaces are looked up live), give
+- **In PMS**: link wiki pages to issues (their titles and spaces are looked up live), give
   each project a wiki space (the *Docs* tab shows its recent pages and searches them), and write
   pages from your work — a spec page from an issue, a **sprint review** page when a sprint ends
   (goal, figures, finished and unfinished work, retro sections), **release notes** grouped by
   issue type.
-- **In WikiCraft**: TaskCraft issue chips with live status, live issue tables from TQL queries
-  (`/taskcraft`), "Linked issues" on pages that issues link, and creating a TaskCraft issue from
+- **In WikiCraft**: PMS issue chips with live status, live issue tables from TQL queries
+  (`/taskcraft`), "Linked issues" on pages that issues link, and creating a PMS issue from
   selected text (WikiCraft's side, configured with `WIKICRAFT_TASKCRAFT_URL` and
   `WIKICRAFT_TASKCRAFT_TOKEN`).
 
-Connect TaskCraft to WikiCraft with `TASKCRAFT_WIKICRAFT_URL` and a WikiCraft API token
+Connect PMS to WikiCraft with `TASKCRAFT_WIKICRAFT_URL` and a WikiCraft API token
 (`TASKCRAFT_WIKICRAFT_TOKEN`, used for everyone), or let people connect their own token under
 *Profile & settings* so page lookups respect their own wiki permissions. For the other direction,
-create a read-only TaskCraft token (*Profile & settings → API tokens*) for WikiCraft.
+create a read-only PMS token (*Profile & settings → API tokens*) for WikiCraft.
 
 ## Git integration
 
 Connect repositories in *Project settings → Integrations → Git*: pick GitHub, GitLab or *Other*,
-give the repository's web address, and TaskCraft shows the webhook address and a secret — the
+give the repository's web address, and PMS shows the webhook address and a secret — the
 secret only once (make a new one there if it gets lost), with the setup steps:
 
 | Provider | Webhook address | Authenticity | Events |
 |---|---|---|---|
 | GitHub (also Gitea, Forgejo) | `POST /api/integrations/git/github/{key}` | `X-Hub-Signature-256` (HMAC-SHA256 of the body with the secret) | `push`, `pull_request` (content type `application/json`) |
 | GitLab | `POST /api/integrations/git/gitlab/{key}` | `X-Gitlab-Token: <secret>` | Push events, Merge request events |
-| Other | `POST /api/integrations/git/generic/{key}` | `X-TaskCraft-Token: <secret>` or `X-Hub-Signature-256` | the JSON below |
+| Other | `POST /api/integrations/git/generic/{key}` | `X-PMS-Token: <secret>` or `X-Hub-Signature-256` | the JSON below |
 
 Issue keys (`WEB-12`, any case, at word boundaries — also under a project's former keys) are
 found in commit messages, branch names and pull request titles, descriptions and source branches.
@@ -326,13 +326,13 @@ The generic format, every part optional:
 `<repository>/commit/<sha>` and `<repository>/tree/<branch>`.
 
 ```bash
-curl -X POST "$WEBHOOK" -H 'Content-Type: application/json' -H "X-TaskCraft-Token: $SECRET" \
+curl -X POST "$WEBHOOK" -H 'Content-Type: application/json' -H "X-PMS-Token: $SECRET" \
   -d '{"commits": [{"sha": "3f2a9c1", "message": "WEB-12 Fix the login timeout"}]}'
 ```
 
 ## AI assistants (MCP)
 
-TaskCraft has a built-in [MCP](https://modelcontextprotocol.io) server at `/api/mcp` (also
+PMS has a built-in [MCP](https://modelcontextprotocol.io) server at `/api/mcp` (also
 `/api/v1/mcp`; streamable HTTP, stateless, so any replica answers). Create a personal API token
 (*Profile & settings → API tokens*) and point your MCP client at it:
 
@@ -451,7 +451,7 @@ taskcraft import-… PROJECT…    # from another tracker's API (see "Migrating 
 ### `tc`: everyday work from the terminal
 
 `tc` is a small separate program (in the release archives and the container image next to
-`taskcraft`; `cargo build --release -p taskcraft-cli` builds it) that talks to a TaskCraft server
+`taskcraft`; `cargo build --release -p taskcraft-cli` builds it) that talks to a PMS server
 over its REST API — for people who live in a terminal, and for scripts and CI jobs.
 
 ```bash
@@ -491,15 +491,15 @@ Docker: `docker compose exec taskcraft taskcraft backup - > taskcraft.tar.gz`.
 `taskcraft restore taskcraft.tar.gz` loads it into an empty database (stop the server first; a
 database that already holds a workspace is only replaced with `--force`). The schema is built up to
 the backup's version, the data loaded, then this version's newer migrations run — so a backup from
-an older TaskCraft restores into a newer one, while a backup from a newer one is refused before
+an older PMS restores into a newer one, while a backup from a newer one is refused before
 anything is touched. Attachments go into whatever storage is configured, which also moves them
 from the data directory into S3 or back.
 
-**One project** moves to another TaskCraft with *Project settings → Export* (workspace admins): a
+**One project** moves to another PMS with *Project settings → Export* (workspace admins): a
 `.zip` with the project's workflow, issue types, fields, sprints, releases and components, its
 issues with their numbers, history, comments (restricted ones stay restricted), time logs,
-watchers, links between them and the files. Upload it in the other TaskCraft under
-*Administration → Import → TaskCraft (project export)*: it's checked first, then imported under
+watchers, links between them and the files. Upload it in the other PMS under
+*Administration → Import → PMS (project export)*: it's checked first, then imported under
 the same or another key (the old keys keep working). People are matched by e-mail address; those
 missing are invited or deactivated, as you choose. Mentions, `#` references and images in texts
 point to what was imported. Importing the same export again skips what's already there.
@@ -508,7 +508,7 @@ point to what was imported. Importing the same export again skips what's already
 
 *Administration → Import* (owners and administrators; also linked from *Projects* and from an
 empty workspace) brings projects over from **Jira** (its XML site backup) and from the APIs of
-**GitHub**, **GitLab** and **Redmine**. Every source goes the same way: TaskCraft reads it and shows what it holds (nothing
+**GitHub**, **GitLab** and **Redmine**. Every source goes the same way: PMS reads it and shows what it holds (nothing
 changes yet), you choose per project — *a new project* (with a key), *an existing project* or
 *leave it out* — and what happens to people without an account here, *Test the import* runs it
 without changing anything, and *Import* runs it in the background (the page can be left and
@@ -571,7 +571,7 @@ values of other custom fields are reported, not imported.
 
 #### From an API: GitHub, GitLab, Redmine
 
-TaskCraft reads the projects through the tracker's REST API with a token you enter. The token is
+PMS reads the projects through the tracker's REST API with a token you enter. The token is
 used for reading and, while importing, for downloading attachments — it is kept in memory for
 that and never stored or logged (after a reload of the page, enter it again). What was read is
 kept like an uploaded backup, a day at most. Requests go only to the server you name (and the
@@ -586,10 +586,10 @@ without a token, but GitHub then allows 60 requests an hour. Choose repositories
 or list an owner's (or the token's own) repositories. Each repository becomes a project (key
 from its name, e.g. `octo/web-shop` → `WEBSHOP`).
 
-| GitHub | TaskCraft |
+| GitHub | PMS |
 |---|---|
 | issue `#12` (pull requests are left out) | `KEY-12` (the number is kept when it's free) |
-| title, body (Markdown) | title, description: `@login` mentions point to the people, `#12` and `owner/repo#12` to the imported issues, files attached in the text (`user-attachments`) are downloaded into TaskCraft and the links point to them |
+| title, body (Markdown) | title, description: `@login` mentions point to the people, `#12` and `owner/repo#12` to the imported issues, files attached in the text (`user-attachments`) are downloaded into PMS and the links point to them |
 | open / closed (completed, not planned, duplicate) | the first to-do status / the first done status with the resolution *Done*, *Won't do* or *Duplicate* |
 | issue type (organizations that use them), else a `bug` label | issue type (*Feature* and others are created), else *Bug* or *Task* |
 | labels, milestone (with its due date) | labels, release (closed milestones are released) |
@@ -608,7 +608,7 @@ access token with the `read_api` scope. Public projects can be read without one 
 confidential issues and internal notes). Choose projects as `group/project` (subgroups too) or
 list a group's, a user's or the token's own projects.
 
-| GitLab | TaskCraft |
+| GitLab | PMS |
 |---|---|
 | issue `#12` (its `iid`) | `KEY-12` (the number is kept when it's free) |
 | title, description (Markdown) | as above: mentions, `#12` and `group/project#12` references, uploads (`/uploads/…`) downloaded and linked |
@@ -638,7 +638,7 @@ along and each becomes a project of its own (the check and the report name the p
 read as Textile or Markdown as the server writes them: the check finds out from the texts, and you
 can change it before importing (`--markup` on the command line).
 
-| Redmine | TaskCraft |
+| Redmine | PMS |
 |---|---|
 | issue `#123` | `KEY-123` when the number is free in the project (else a new number, and `KEY-123` of the project's suggested key keeps working) |
 | subject, description (Textile or Markdown) | title, description: headings, lists, code, links, `!image.png!` and `attachment:file` pointing to the imported files, `#123` to the imported issues, `@login` to the people |
@@ -676,7 +676,7 @@ OLD=NEW`, `--skip`, `--people`, `--template`, `--as`) and read and import in one
 
 ### Kubernetes
 
-[`deploy/kubernetes`](deploy/kubernetes) runs TaskCraft with several replicas (attachments in
+[`deploy/kubernetes`](deploy/kubernetes) runs PMS with several replicas (attachments in
 S3-compatible storage, PostgreSQL outside the cluster or from an operator), a disruption budget,
 an autoscaler, an ingress with the timeouts live updates need, and a nightly backup job that keeps
 14 days on a volume:
@@ -691,7 +691,65 @@ Replicas need no sticky sessions: live updates, scheduled automation, e-mail and
 coordinate through PostgreSQL. Build the image with `docker build -t <registry>/taskcraft .` and
 set it under `images:` in `kustomization.yaml`.
 
-## Configuration
+## SaaS improvements (admin registration + email verification + password visibility + HRM + MoM + component labels)
+
+### Registration
+- New users register at `/register` with full name, email, new password, confirm password
+- Eye toggle shows/hides passwords; required password fields, match validation, strength validation
+- Duplicate email prevention; `TASKCRAFT_ALLOW_REGISTRATION` toggles the feature
+- Registration is pending until email verification completes
+- Unverified accounts cannot log in
+
+### Email verification
+- Pending → verification link → verify → active → login
+- Verification URL: `{base}/verify-email?token=...` (kind `verify`, 24h expiry, configurable via `TASKCRAFT_VERIFICATION_EXPIRY_HOURS`)
+- Admin can resend verification link via `POST /users/{id}/verification-link`
+- Manual workflow: admin creates link, copies URL, shares with user; SMTP optional (default: `sendEmail:false`)
+
+### Invitations (admin → Users → Add person)
+- Full name, email, role (Admin/Member/Guest), optional team assignment
+- **Method A** (invitation link): secure unique expiring link, copy/share, status, resend, revoke
+- **Method B** (set password now): password + confirm + eye toggles; user logs in; secure password change after first login
+- Manual Gmail workflow: `POST /users/{id}/invitation/resend` returns `{url,emailed,invitation:{to,subject,body,url,role,expiresAt}}`; admin opens Gmail compose new tab via URL-encoded params; never claims auto-sent
+- Resend endpoint defaults to `sendEmail:false` for manual workflow
+
+### HRM integration
+- Feature-gated via `TASKCRAFT_HRM_URL` / optional `TASKCRAFT_HRM_TOKEN`
+- `GET /hrm/status` returns `{enabled,source,explanation,contract}`
+- `POST /hrm/import` returns `{created,updated,skipped,duplicates,errors,invitations}`
+- Disabled returns 503 `Unavailable`; no assumed HRM schema
+- JSON array or `{users|employees:[...]}` contract; duplicate user/email prevention
+
+### MoM (Meeting Minutes)
+- **Project Meeting** and **General Company Meeting** types
+- Fields: title, type, optional project, meeting date, start time, closing/end time, auto-calculated duration, location/link, description, organizer, participants, status (Scheduled/In progress/Completed/Cancelled)
+- Notebook: multiple discussion entries with title, details, responsible person, timestamp, related decisions/action items, attachments; add/edit/delete per permissions, reorder, save, view prior discussions
+- Dedicated Decisions section: title, description, assigned employee, due date, priority (low|medium|high|urgent), status (Open|In progress|Completed|Cancelled), related meeting, optional related project task; link/create without duplicate tasks
+- Participants: multiple registered users, no duplicate employee records; show name, email, role, attendance (Invited|Accepted|Declined|Attended|Absent)
+- History/notebook views: All, Project, General Company, Upcoming, Completed, Cancelled; search, filters, date range, project, participant
+- Meeting detail: info, start/end/duration, participants, discussion notebook, decisions, action items, attachments, meeting history; print/export PDF if supported; reliable audit trail
+- Meeting policy stored in workspace settings `meetings`: `allowMemberCompanyMeetings`, `allowMemberProjectMeetings`, `allowParticipantMinutes` (defaults true), plus per-employee `can_create_company_meetings`; Admin always allowed; guests cannot create
+- `/me` now returns `canCreateCompanyMeetings` / `canCreateProjectMeetings` computed from effective policy + employee grant
+
+### Custom project component labels
+- Project → Project settings → Fields & components → Components: configurable per-project custom component names/labels (+ color)
+- Add/edit/remove safely; persist DB; isolate by project; preserve existing projects/data
+- `components` table extended additively with optional `color` (`#rrggbb` or null)
+- Component CRUD stays project-admin-only; backend color validation `#rrggbb` or null
+
+### RBAC & permissions
+- Admin: full management/view/company meetings/configure
+- Member: can create general meetings when policy permits, project meetings for accessible projects, view authorized meetings, add discussions/action items per permissions
+- Guest: only explicitly shared meetings, no private company/unrelated project meetings
+- `canCreateCompanyMeetings` / `canCreateProjectMeetings` returned in `/me` response
+
+### UI/UX
+- Existing PMS design language; consistent sidebar/responsive layout
+- Eye toggle consistently on registration, login, password reset, password change, invitation setup, admin-created user password forms
+- Loading/empty/error states, destructive confirmations, clear success/error messages, accessible controls
+- Dark/light themes; notebook-style MoM timeline/discussions/decisions/actions
+
+### Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -724,9 +782,16 @@ set it under `images:` in `kustomization.yaml`.
 | `TASKCRAFT_MICROSOFT_CLIENT_ID` / `_CLIENT_SECRET` / `_TENANT` / `_ALLOWED_DOMAINS` | — | "Continue with Microsoft" (Entra ID; the tenant id is required) |
 | `TASKCRAFT_OIDC_ISSUER` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_NAME` / `_ALLOWED_DOMAINS` / `_AUTO_CREATE` | — | one OpenID Connect provider (id `oidc`) |
 | `TASKCRAFT_DISABLE_PASSWORD_LOGIN` | `false` | sign in through providers only (LDAP accounts still use the password form) |
-| `TASKCRAFT_SMTP_URL` | — | outgoing mail: `smtps://user:pass@mail.example.com` (TLS, port 465), `smtp://user:pass@mail.example.com:587?tls=required` (STARTTLS) or `smtp://relay:25` (unencrypted, local relays only); URL-encode special characters in the password. Enables e-mailed invitations, "forgot password" and notification e-mails |
-| `TASKCRAFT_MAIL_FROM` | `TaskCraft <taskcraft@localhost>` | sender of e-mails (its domain also names their Message-IDs) |
-| `TASKCRAFT_IMAP_URL` | — | e-mail in: a mailbox TaskCraft reads every minute — `imaps://user:pass@imap.example.com/INBOX` (TLS, port 993), `imap://user:pass@imap.example.com/INBOX?tls=starttls` or `imap://…` (unencrypted, local servers only); `?move=Folder` moves handled messages there instead of marking them read |
+| `TASKCRAFT_ALLOW_REGISTRATION` | `true` | allow self-registration; when `false`, only admins can add users |
+| `TASKCRAFT_HRM_URL` | — | HRM connector endpoint URL (e.g. `https://hrm.example.com/api`) |
+| `TASKCRAFT_HRM_TOKEN` | — | bearer token for the HRM connector |
+| `TASKCRAFT_MEETINGS_ALLOW_MEMBER_COMPANY` | `true` | whether members can create general company meetings |
+| `TASKCRAFT_MEETINGS_ALLOW_MEMBER_PROJECT` | `true` | whether members can create project meetings they can access |
+| `TASKCRAFT_MEETINGS_ALLOW_PARTICIPANT_MINUTES` | `true` | whether active participants may add minutes (discussions, decisions, actions) |
+| `TASKCRAFT_INVITE_EXPIRY_DAYS` | `7` | expiry in days for invitation links (manual Gmail workflow) |
+| `TASKCRAFT_VERIFICATION_EXPIRY_HOURS` | `24` | expiry in hours for email verification links |
+| `TASKCRAFT_MAIL_FROM` | `PMS <taskcraft@localhost>` | sender of e-mails (its domain also names their Message-IDs) |
+| `TASKCRAFT_IMAP_URL` | — | e-mail in: a mailbox PMS reads every minute — `imaps://user:pass@imap.example.com/INBOX` (TLS, port 993), `imap://user:pass@imap.example.com/INBOX?tls=starttls` or `imap://…` (unencrypted, local servers only); `?move=Folder` moves handled messages there instead of marking them read |
 | `TASKCRAFT_MAIL_IN_TOKEN` | — | e-mail in: the secret mail servers and services send to `POST /api/integrations/mail-in` (the endpoint is off without it) |
 
 ### Sign-in: SSO, LDAP / Active Directory, SAML
@@ -765,7 +830,7 @@ SAML and single-tenant Microsoft, off otherwise; `true` also allows linking exis
 accounts), `autoCreate` (create accounts on first sign-in; default on for private providers and
 for public ones restricted by `allowedDomains` / `allowedOrgs`, off for unrestricted Google /
 GitHub / gitlab.com), `defaultRole` (`member` / `guest`), `syncGroups` (mirror the provider's
-groups into TaskCraft **teams** — and with them the project roles those teams hold; a name already
+groups into PMS **teams** — and with them the project roles those teams hold; a name already
 used by a local team gets a " (provider id)" suffix instead of taking that team over).
 
 Accounts are linked by the provider's stable subject id; on first sign-in an existing account with
@@ -799,10 +864,10 @@ kinds they switched off aren't e-mailed either, and every e-mail links to these 
 
 A project admin turns e-mail on under *Project settings → E-mail*: the project then takes mail at
 an address of its own (`support@acme.com`) and at any address with `+KEY` before the `@`
-(`tasks+SUP@acme.com`), matched against To, Cc, Delivered-To and X-Original-To. TaskCraft gets the
+(`tasks+SUP@acme.com`), matched against To, Cc, Delivered-To and X-Original-To. PMS gets the
 mail one of two ways:
 
-- **It reads a mailbox** every minute (`TASKCRAFT_IMAP_URL`; one replica at a time). Give TaskCraft
+- **It reads a mailbox** every minute (`TASKCRAFT_IMAP_URL`; one replica at a time). Give PMS
   a mailbox of its own and deliver or forward the projects' addresses to it. Handled messages are
   marked read (or moved, `?move=Folder`); messages that failed for a passing reason stay unread and
   are tried again. When the mailbox's user name is an e-mail address, its `+KEY` addresses are
@@ -833,7 +898,7 @@ mail one of two ways:
 
 What happens to a message:
 
-- **Replies become comments.** The issue is found by the conversation — TaskCraft's e-mails carry
+- **Replies become comments.** The issue is found by the conversation — PMS's e-mails carry
   Message-IDs naming the issue, and notification e-mails about one issue name the project's address
   as Reply-To — or by `[SUP-12]` in the subject. Quoted text ("On … wrote:", `>` lines, Outlook's
   From/Sent block) and signatures (`-- `) are left out; attached files go to the issue.
@@ -853,7 +918,7 @@ What happens to a message:
   response, the requester's own aren't.
 - **Kept out**: automatic replies (`Auto-Submitted`, `X-Autoreply`, …), bulk and list mail
   (`Precedence: bulk/list/junk` — forward with an alias, not through a mailing list), bounces,
-  mail from TaskCraft's own address or a project's address, senders your mail server found forged
+  mail from PMS's own address or a project's address, senders your mail server found forged
   (`dmarc=fail` in its `Authentication-Results`), more than 30 messages per sender and hour,
   messages over 40 MB, and anything received before (same Message-ID). Acknowledgements are sent
   at most 5 times per address and hour and marked `Auto-Submitted: auto-replied`; notification
@@ -872,7 +937,7 @@ Thread summaries and searching in plain words use one model for the whole server
 | **A model in your network**: Ollama, llama.cpp's server, vLLM, LM Studio, LocalAI | `TASKCRAFT_AI_PROVIDER=openai-compatible`, `TASKCRAFT_AI_BASE_URL=http://ollama:11434/v1` (the server's OpenAI-compatible address, usually ending in `/v1`), `TASKCRAFT_AI_MODEL=llama3.1` |
 | **Another hosted service** with an OpenAI-compatible API | `openai-compatible`, its address, model and `TASKCRAFT_AI_API_KEY` |
 
-TaskCraft calls `POST /v1/messages` (Anthropic) or `POST {base}/chat/completions`. For the
+PMS calls `POST /v1/messages` (Anthropic) or `POST {base}/chat/completions`. For the
 search it asks for a JSON answer with a schema; servers that don't take one are asked again for
 plain JSON, and the reasoning some models write first (`<think>…</think>`) is left out. Smaller
 local models answer more slowly and write simpler queries: give them time
@@ -908,7 +973,7 @@ their requests at `/portal` (it needs outgoing e-mail, `TASKCRAFT_SMTP_URL`):
   minutes. The answer is the same whether the address has requests or not; links go out only to
   addresses with requests, at most 3 per quarter hour, and each IP address may ask 10 times per
   quarter hour. The portal session (7 days) is a cookie of its own, sent only to `/api/portal`: it
-  never signs anyone in to TaskCraft. Behind a reverse proxy the client's address is taken from
+  never signs anyone in to PMS. Behind a reverse proxy the client's address is taken from
   `X-Forwarded-For` (the last public address in it), since the proxy is on a private network.
 - **What they see**: their own requests in every project — title, status in plain words (open, in
   progress, resolved), opened and last updated (by what they can see), the description, the files
@@ -965,7 +1030,7 @@ page: operations by section with a filter, their fields and answers, and a `curl
 | WikiCraft | `GET /issues/{KEY}/wiki-pages`, `POST /issues/{KEY}/wiki-page`, `POST /sprints/{id}/wiki-page`, `POST /versions/{id}/wiki-page`, `GET /projects/{KEY}/wiki`, `GET /wiki-links?url=` (issues linking a page) |
 | Dashboards | `GET/POST /dashboards`, `GET/PATCH/DELETE /dashboards/{id}`, `GET /search/groups?q=<TQL>&by=status\|category\|assignee\|priority\|type\|project\|labels\|sprint`, `GET /portfolio?projects=KEY,KEY` |
 | Git | `GET/POST /projects/{KEY}/git` (connected repositories; the secret comes back once), `PUT /projects/{KEY}/git/rules`, `DELETE /git-integrations/{id}`, `POST /git-integrations/{id}/secret`, `GET /issues/{KEY}/development`, webhooks `POST /integrations/git/{github,gitlab,generic}/{key}` |
-| E-mail in | `POST /integrations/mail-in` (one raw RFC 822 message as the body, or the form field `email` / `body-mime`; `Authorization: Bearer <TASKCRAFT_MAIL_IN_TOKEN>`, `X-TaskCraft-Token` or `?token=`; answers what became of it), `GET/PUT /projects/{KEY}/mail-in` (`enabled`, `address`, `senders`: `members` / `anyone`; with the latest messages), `POST /issues/{KEY}/comments` with `forRequester: true` (or `emailRequester: true`) shows the comment to the issue's requester in the portal and e-mails it |
+| E-mail in | `POST /integrations/mail-in` (one raw RFC 822 message as the body, or the form field `email` / `body-mime`; `Authorization: Bearer <TASKCRAFT_MAIL_IN_TOKEN>`, `X-PMS-Token` or `?token=`; answers what became of it), `GET/PUT /projects/{KEY}/mail-in` (`enabled`, `address`, `senders`: `members` / `anyone`; with the latest messages), `POST /issues/{KEY}/comments` with `forRequester: true` (or `emailRequester: true`) shows the comment to the issue's requester in the portal and e-mails it |
 | Service desk | Staff: `GET/PUT /projects/{KEY}/portal` (`resolve`, `resolveStatus`, `form`: `enabled`, `slug`, `listed`, `title`, `intro`, `success`, `description` / `name`: `off` / `optional` / `required`, `types`, `typeId`, `priority`, `custom`: `[{id, required}]`). Public (the portal; writes need `x-taskcraft: 1`): `GET /portal`, `POST /portal/sign-in` (`email`, `request`), `POST/DELETE /portal/session` (`token` from the link), `GET /portal/requests`, `GET /portal/requests/{KEY}`, `POST /portal/requests/{KEY}/comments` (multipart `text`, `files`), `POST /portal/requests/{KEY}/resolve`, `PUT /portal/requests/{KEY}/share` (`organization`, `emails`), `GET /portal/colleagues`, `GET /portal/attachments/{id}`, `GET/POST /portal/forms/{key or slug}` (the form with its `stamp`; a submission: `stamp`, `email`, `name`, `summary`, `description`, `typeId`, `priority`, `custom`) |
 | MCP | `POST /mcp` (streamable HTTP, see above) |
 | Live | `GET /events` (Server-Sent Events) |
@@ -979,7 +1044,7 @@ page: operations by section with a filter, their fields and answers, and a `curl
 Admins register endpoints for `issue.created`, `issue.updated`, `issue.deleted`,
 `comment.created`, `sprint.started`, `sprint.completed` and `version.released` (all or per project).
 Each delivery is a JSON `POST` `{event, timestamp, webhookId, deliveryId, data}` with
-`X-TaskCraft-Event` and `X-TaskCraft-Signature: sha256=<HMAC of the body with the secret>`, retried
+`X-PMS-Event` and `X-PMS-Signature: sha256=<HMAC of the body with the secret>`, retried
 with backoff for about 11 hours (30 s, 2 min, 8 min, … then every 4 hours; 8 attempts).
 
 ## Security
@@ -992,7 +1057,7 @@ with backoff for about 11 hours (30 s, 2 min, 8 min, … then every 4 hours; 8 a
   correct password there is no session yet, only a ten-minute second step: five tries per
   sign-in, and wrong codes count against a per-person limit a new login doesn't reset; each TOTP
   code works once. A password-reset link doesn't get past the second factor either.
-- **Passkeys** (WebAuthn, checked by TaskCraft itself: ES256, EdDSA and RS256 keys, signature
+- **Passkeys** (WebAuthn, checked by PMS itself: ES256, EdDSA and RS256 keys, signature
   counters) serve as the second step, or sign in without a password when the authenticator
   verified the person (PIN, fingerprint, face). They are bound to the host name of
   `TASKCRAFT_BASE_URL`, so that must be the address people use, over https (or `localhost`).

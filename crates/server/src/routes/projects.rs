@@ -146,8 +146,8 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
         .bind(p.id)
         .fetch_all(&state.db)
         .await?;
-    let components: Vec<(Uuid, String, Option<String>, Option<Uuid>)> =
-        sqlx::query_as("SELECT id, name, description, lead_id FROM components WHERE project_id = $1 ORDER BY lower(name)")
+    let components: Vec<(Uuid, String, Option<String>, Option<Uuid>, Option<String>)> =
+        sqlx::query_as("SELECT id, name, description, lead_id, color FROM components WHERE project_id = $1 ORDER BY lower(name)")
             .bind(p.id)
             .fetch_all(&state.db)
             .await?;
@@ -199,7 +199,7 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
             "statuses": statuses.iter().map(|(id, n, c, col, pos, rules, approval)| json!({"id": id, "name": n, "category": c, "color": col, "position": pos, "rules": rules, "approval": approval})).collect::<Vec<_>>(),
             "types": types.iter().map(|(id, n, i, c, l, t, f)| json!({"id": id, "name": n, "icon": i, "color": c, "level": l, "template": t, "fields": f})).collect::<Vec<_>>(),
             "versions": versions.iter().map(|(id, n, d, s, sd, rd, ra)| json!({"id": id, "name": n, "description": d, "status": s, "startDate": sd, "releaseDate": rd, "releasedAt": ra})).collect::<Vec<_>>(),
-            "components": components.iter().map(|(id, n, d, l)| json!({"id": id, "name": n, "description": d, "leadId": l})).collect::<Vec<_>>(),
+            "components": components.iter().map(|(id, n, d, l, col)| json!({"id": id, "name": n, "description": d, "leadId": l, "color": col})).collect::<Vec<_>>(),
             "fields": fields.iter().map(|(id, n, k, o, d, sh)| json!({"id": id, "name": n, "kind": k, "options": o, "description": d, "shared": sh})).collect::<Vec<_>>(),
             "securityLevels": security_levels,
             "subprojects": subprojects.iter().map(|(id, k, n, i, c)| json!({"id": id, "key": k, "name": n, "icon": i, "color": c})).collect::<Vec<_>>(),
@@ -1170,6 +1170,23 @@ pub async fn delete_version(State(state): State<AppState>, CurrentUser(user): Cu
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Custom component colour: `#rrggbb` or null / empty to clear.
+fn component_color(v: Option<&Value>) -> ApiResult<Option<String>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(Value::String(s)) => {
+            let c = s.trim().to_lowercase();
+            if c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit()) {
+                Ok(Some(c))
+            } else {
+                Err(ApiError::bad("the component colour looks like #4f6bed"))
+            }
+        }
+        Some(_) => Err(ApiError::bad("the component colour looks like #4f6bed")),
+    }
+}
+
 pub async fn create_component(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
@@ -1178,17 +1195,41 @@ pub async fn create_component(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let (p, _) = by_key(&state, &user, &key, Role::Admin).await?;
     let name = req["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| ApiError::bad("a component needs a name"))?;
+    if name.chars().count() > 100 {
+        return Err(ApiError::bad("the component name is 100 characters at most"));
+    }
+    let color = component_color(req.get("color"))?;
+    let lead_id = match req.get("leadId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let id = s.parse::<Uuid>().map_err(|_| ApiError::bad("leadId must be a person's id"))?;
+            let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND workspace_id = $2)")
+                .bind(id)
+                .bind(user.workspace_id)
+                .fetch_one(&state.db)
+                .await?;
+            if !ok {
+                return Err(ApiError::bad("the component lead must be a person in this workspace"));
+            }
+            Some(id)
+        }
+        None => None,
+    };
     let id = new_id();
-    sqlx::query("INSERT INTO components (id, project_id, name, description, lead_id) VALUES ($1, $2, $3, $4, $5)")
+    sqlx::query("INSERT INTO components (id, project_id, name, description, lead_id, color) VALUES ($1, $2, $3, $4, $5, $6)")
         .bind(id)
         .bind(p.id)
         .bind(name)
         .bind(req["description"].as_str())
-        .bind(req["leadId"].as_str().and_then(|s| s.parse::<Uuid>().ok()))
+        .bind(lead_id)
+        .bind(&color)
         .execute(&state.db)
-        .await?;
+        .await
+        .map_err(|e| match ApiError::from(e) {
+            ApiError::Conflict(_) => ApiError::Conflict("this project already has a component with that name".into()),
+            other => other,
+        })?;
     changed(&state, &user, p.id).await;
-    Ok((StatusCode::CREATED, Json(json!({"id": id}))))
+    Ok((StatusCode::CREATED, Json(json!({"id": id, "name": name, "description": req["description"].as_str(), "leadId": lead_id, "color": color}))))
 }
 
 pub async fn update_component(
@@ -1199,17 +1240,38 @@ pub async fn update_component(
 ) -> ApiResult<StatusCode> {
     let project = status_project(&state, &user, id, "components").await?;
     if let Some(n) = req["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
-        sqlx::query("UPDATE components SET name = $2 WHERE id = $1").bind(id).bind(n).execute(&state.db).await?;
+        if n.chars().count() > 100 {
+            return Err(ApiError::bad("the component name is 100 characters at most"));
+        }
+        sqlx::query("UPDATE components SET name = $2 WHERE id = $1").bind(id).bind(n).execute(&state.db).await.map_err(|e| match ApiError::from(e) {
+            ApiError::Conflict(_) => ApiError::Conflict("this project already has a component with that name".into()),
+            other => other,
+        })?;
     }
     if req.get("description").is_some() {
         sqlx::query("UPDATE components SET description = $2 WHERE id = $1").bind(id).bind(req["description"].as_str()).execute(&state.db).await?;
     }
     if req.get("leadId").is_some() {
-        sqlx::query("UPDATE components SET lead_id = $2 WHERE id = $1")
-            .bind(id)
-            .bind(req["leadId"].as_str().and_then(|s| s.parse::<Uuid>().ok()))
-            .execute(&state.db)
-            .await?;
+        let lead_id = match req.get("leadId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            Some(s) => {
+                let uid = s.parse::<Uuid>().map_err(|_| ApiError::bad("leadId must be a person's id"))?;
+                let ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND workspace_id = $2)")
+                    .bind(uid)
+                    .bind(user.workspace_id)
+                    .fetch_one(&state.db)
+                    .await?;
+                if !ok {
+                    return Err(ApiError::bad("the component lead must be a person in this workspace"));
+                }
+                Some(uid)
+            }
+            None => None,
+        };
+        sqlx::query("UPDATE components SET lead_id = $2 WHERE id = $1").bind(id).bind(lead_id).execute(&state.db).await?;
+    }
+    if req.get("color").is_some() {
+        let color = component_color(req.get("color"))?;
+        sqlx::query("UPDATE components SET color = $2 WHERE id = $1").bind(id).bind(&color).execute(&state.db).await?;
     }
     changed(&state, &user, project).await;
     Ok(StatusCode::NO_CONTENT)

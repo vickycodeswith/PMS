@@ -81,6 +81,10 @@ tags:
     the signed-in person signs in.'
 - name: People & teams
   description: The people directory, user administration and teams.
+- name: Employees & HRM import
+  description: Employee records, HRM synchronization and employee administration.
+- name: Meeting Minutes
+  description: Meetings, participants, discussions, decisions, action items and attachments.
 - name: Projects
   description: 'Projects: list, create, read (with their whole configuration), change, archive, delete, star, members and
     roles.'
@@ -3960,6 +3964,78 @@ paths:
           $ref: '#/components/responses/BadRequest'
       security:
       - {}
+  /auth/register:
+    post:
+      tags:
+      - Auth & account
+      summary: Self-registration creates a pending account and starts e-mail verification.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      security:
+      - {}
+  /auth/resend-verification:
+    post:
+      tags:
+      - Auth & account
+      summary: Resends a verification e-mail for a pending registration.
+      operationId: resendVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security:
+      - {}
+  /auth/verify-email:
+    post:
+      tags:
+      - Auth & account
+      summary: Consumes an e-mail verification token and activates the pending account.
+      operationId: consumeVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      security:
+      - {}
   /me:
     get:
       tags:
@@ -5671,6 +5747,91 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /users/{id}/invitation:
+    delete:
+      tags:
+      - People & teams
+      summary: Revokes pending invitation links and deactivates the invited account.
+      operationId: revokeInvitation
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: user id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /users/{id}/invitation/resend:
+    post:
+      tags:
+      - People & teams
+      summary: Creates a fresh invitation link and returns the manual invitation message.
+      operationId: resendInvitation
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: user id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /users/{id}/verification-link:
+    post:
+      tags:
+      - People & teams
+      summary: Creates a fresh verification link for a pending self-registration.
+      operationId: sendVerificationLink
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: user id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /users/{id}/photo:
     get:
       tags:
@@ -6513,6 +6674,819 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /employees:
+    get:
+      tags:
+      - Employees & HRM import
+      summary: Lists workspace employees and their employment details.
+      operationId: listEmployees
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /employees/{user_id}:
+    put:
+      tags:
+      - Employees & HRM import
+      summary: Creates or updates employment details for a workspace user.
+      operationId: upsertEmployee
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        description: employee user id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /hrm/status:
+    get:
+      tags:
+      - Employees & HRM import
+      summary: Returns whether the HRM connector is configured and its supported data contract.
+      operationId: hrmStatus
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /hrm/import:
+    post:
+      tags:
+      - Employees & HRM import
+      summary: Imports employee records. Existing users are matched by e-mail; new accounts receive manual invitation links.
+      operationId: importHrm
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /meetings:
+    get:
+      tags:
+      - Meeting Minutes
+      summary: Lists accessible meetings with filters, search and date ranges.
+      operationId: listMeetings
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Creates a project meeting or a general company meeting.
+      operationId: createMeeting
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /meetings/{id}:
+    get:
+      tags:
+      - Meeting Minutes
+      summary: Returns meeting details, participants, discussions, decisions, actions, attachments and history.
+      operationId: getMeeting
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Partially updates meeting details, timing, status, organizer or project association.
+      operationId: updateMeeting
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a meeting and its notebook while retaining an audit record.
+      operationId: deleteMeeting
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/participants:
+    put:
+      tags:
+      - Meeting Minutes
+      summary: Sets the meeting participant list while preserving existing attendance.
+      operationId: setParticipants
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/participants/{user_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a participant's attendance.
+      operationId: setAttendance
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: user_id
+        in: path
+        required: true
+        description: participant user id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/discussions:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Adds a discussion entry to the meeting notebook.
+      operationId: createDiscussion
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/discussions/order:
+    put:
+      tags:
+      - Meeting Minutes
+      summary: Changes the order of discussion entries.
+      operationId: orderDiscussions
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/discussions/{discussion_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a discussion entry.
+      operationId: updateDiscussion
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: discussion_id
+        in: path
+        required: true
+        description: discussion id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a discussion entry.
+      operationId: deleteDiscussion
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: discussion_id
+        in: path
+        required: true
+        description: discussion id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/decisions:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Adds a decision to the meeting.
+      operationId: createDecision
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/decisions/{decision_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a meeting decision.
+      operationId: updateDecision
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: decision_id
+        in: path
+        required: true
+        description: decision id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a meeting decision.
+      operationId: deleteDecision
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: decision_id
+        in: path
+        required: true
+        description: decision id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/actions:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Adds an action item to the meeting.
+      operationId: createAction
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/actions/{action_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a meeting action item.
+      operationId: updateAction
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: action_id
+        in: path
+        required: true
+        description: action item id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a meeting action item.
+      operationId: deleteAction
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: action_id
+        in: path
+        required: true
+        description: action item id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/actions/{action_id}/issue:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Creates a project issue for an action item and links it.
+      operationId: createActionIssue
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: action_id
+        in: path
+        required: true
+        description: action item id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /meetings/{id}/attachments:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Uploads attachments to a meeting.
+      operationId: uploadAttachment
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/minutes.md:
+    get:
+      tags:
+      - Meeting Minutes
+      summary: Downloads the meeting minutes as Markdown.
+      operationId: meetingMinutesMarkdown
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Meeting minutes in Markdown format
+          content:
+            text/markdown:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meeting-attachments/{id}:
+    get:
+      tags:
+      - Meeting Minutes
+      summary: Downloads a meeting attachment.
+      operationId: downloadMeetingAttachment
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: attachment id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Attachment
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a meeting attachment.
+      operationId: deleteMeetingAttachment
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: attachment id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /projects:
     get:
       tags:

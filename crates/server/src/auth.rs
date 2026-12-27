@@ -156,13 +156,15 @@ pub fn session_token(headers: &HeaderMap) -> Option<&str> {
     cookie_value(headers, SESSION_COOKIE)
 }
 
-/// The session's user, and whether they must set up two-factor authentication first
-/// (`crate::mfa::MustEnrollTwoFactor`).
-async fn user_from_session(state: &AppState, token: &str) -> Result<Option<(User, bool)>, ApiError> {
-    let row: Option<(Uuid, Uuid, Option<String>, String, String, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+/// The session's user, whether they must set up two-factor authentication first
+/// (`crate::mfa::MustEnrollTwoFactor`), and whether an administrator-set temporary password
+/// must be changed before anything else.
+async fn user_from_session(state: &AppState, token: &str) -> Result<Option<(User, bool, bool)>, ApiError> {
+    let row: Option<(Uuid, Uuid, Option<String>, String, String, String, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT u.id, u.workspace_id, u.email, u.name, u.role, u.status,
                 NOT s.sso_mfa_bypassed AND u.totp_enabled_at IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM passkeys pk WHERE pk.user_id = u.id) AND {} AS must_enroll
+                  AND NOT EXISTS (SELECT 1 FROM passkeys pk WHERE pk.user_id = u.id) AND {} AS must_enroll,
+                u.must_change_password
            FROM sessions s JOIN users u ON u.id = s.user_id JOIN workspaces w ON w.id = u.workspace_id
           WHERE s.token_hash = $1 AND s.expires_at > now() AND u.status = 'active'
             AND (NOT s.sso_mfa_bypassed OR COALESCE(w.settings->'skipSsoMfa' = 'true'::jsonb, false))
@@ -177,7 +179,9 @@ async fn user_from_session(state: &AppState, token: &str) -> Result<Option<(User
     })
     .fetch_optional(&state.db)
     .await?;
-    let user = row.map(|(id, workspace_id, email, name, role, status, must_enroll)| (User { id, workspace_id, email, name, role, status }, must_enroll));
+    let user = row.map(|(id, workspace_id, email, name, role, status, must_enroll, must_change_password)| {
+        (User { id, workspace_id, email, name, role, status }, must_enroll, must_change_password)
+    });
     if user.is_some() {
         let _ = sqlx::query("UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1 AND last_seen_at < now() - interval '5 minutes'")
             .bind(token_hash(token))
@@ -205,22 +209,33 @@ fn reads_only(path: &str) -> bool {
     p.ends_with("/query/validate") || p.ends_with("/search")
 }
 
-async fn user_from_api_token(state: &AppState, token: &str) -> Result<Option<(User, TokenScope)>, ApiError> {
-    let row: Option<(Uuid, Uuid, Option<String>, String, String, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.workspace_id, u.email, u.name, u.role, u.status, t.scope FROM api_tokens t JOIN users u ON u.id = t.user_id
+async fn user_from_api_token(state: &AppState, token: &str) -> Result<Option<(User, TokenScope, bool)>, ApiError> {
+    let row: Option<(Uuid, Uuid, Option<String>, String, String, String, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.workspace_id, u.email, u.name, u.role, u.status, t.scope, u.must_change_password FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND (t.expires_at IS NULL OR t.expires_at > now()) AND u.status = 'active'",
     )
     .bind(token_hash(token))
     .fetch_optional(&state.db)
     .await?;
-    let Some((id, workspace_id, email, name, role, status, scope)) = row else { return Ok(None) };
+    let Some((id, workspace_id, email, name, role, status, scope, must_change_password)) = row else { return Ok(None) };
     let _ = sqlx::query(
         "UPDATE api_tokens SET last_used_at = now() WHERE token_hash = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')",
     )
     .bind(token_hash(token))
     .execute(&state.db)
     .await;
-    Ok(Some((User { id, workspace_id, email, name, role, status }, if scope == "read" { TokenScope::Read } else { TokenScope::Write })))
+    Ok(Some((User { id, workspace_id, email, name, role, status }, if scope == "read" { TokenScope::Read } else { TokenScope::Write }, must_change_password)))
+}
+
+/// Endpoints a session may use while a temporary password still has to be replaced.
+fn allowed_before_password_change(_method: &Method, path: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    let p = p.strip_prefix("/api/v1").or_else(|| p.strip_prefix("/api")).unwrap_or(p);
+    matches!(p, "/me" | "/me/password" | "/auth/logout")
+}
+
+pub fn temporary_password_required() -> ApiError {
+    ApiError::Denied("an administrator set a temporary password for your account: change it first".into())
 }
 
 /// The authenticated user, if any. Never fails for anonymous requests.
@@ -257,9 +272,12 @@ impl FromRequestParts<AppState> for MaybeUser {
         if let Some(auth) = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
             && let Some(tok) = auth.strip_prefix("Bearer ").map(str::trim)
         {
-            let Some((user, scope)) = user_from_api_token(state, tok).await? else {
+            let Some((user, scope, must_change_password)) = user_from_api_token(state, tok).await? else {
                 return Err(ApiError::Unauthorized);
             };
+            if must_change_password {
+                return Err(temporary_password_required());
+            }
             if scope == TokenScope::Read
                 && is_mutating(&parts.method)
                 && parts.extensions.get::<ScopeCheckedByCaller>().is_none()
@@ -272,23 +290,33 @@ impl FromRequestParts<AppState> for MaybeUser {
             parts.extensions.insert(mu.clone());
             return Ok(mu);
         }
-        let user = match session_token(&parts.headers) {
+        let session = match session_token(&parts.headers) {
             Some(tok) => user_from_session(state, tok).await?,
             None => None,
         };
-        if user.is_some() && is_mutating(&parts.method) && parts.headers.get(CSRF_HEADER).is_none() {
+        if session.is_some() && is_mutating(&parts.method) && parts.headers.get(CSRF_HEADER).is_none() {
             return Err(ApiError::BadRequest(format!("missing {CSRF_HEADER} header")));
         }
-        // the workspace requires two-factor authentication: until it's set up, only that
-        let user = match user {
-            Some((u, true)) => {
+        // an administrator-set temporary password must be replaced before anything else; the
+        // workspace's two-factor requirement follows right after
+        let user = match session {
+            Some((u, must_enroll, true)) => {
+                if !allowed_before_password_change(&parts.method, parts.uri.path()) {
+                    return Err(temporary_password_required());
+                }
+                if must_enroll {
+                    parts.extensions.insert(crate::mfa::MustEnrollTwoFactor);
+                }
+                Some(u)
+            }
+            Some((u, true, false)) => {
                 if !crate::mfa::allowed_before_enrollment(&parts.method, parts.uri.path()) {
                     return Err(crate::mfa::enrollment_required());
                 }
                 parts.extensions.insert(crate::mfa::MustEnrollTwoFactor);
                 Some(u)
             }
-            Some((u, false)) => Some(u),
+            Some((u, false, false)) => Some(u),
             None => None,
         };
         let mu = MaybeUser(user);

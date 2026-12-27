@@ -6,7 +6,7 @@
 //! - pages can be created from an issue (a spec), a sprint (a review) or a release (notes)
 //!
 //! The other direction (issue chips and live issue tables in wiki pages) is WikiCraft's side:
-//! it reads TaskCraft's API with a TaskCraft token.
+//! it reads PMS API with a PMS token.
 
 use std::time::{Duration, Instant};
 
@@ -126,7 +126,7 @@ async fn post(state: &AppState, c: &Conn, path: &str, body: &Value) -> ApiResult
     Ok(v)
 }
 
-/// A wiki page as TaskCraft shows it.
+/// A wiki page as PMS shows it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageInfo {
@@ -235,7 +235,7 @@ pub async fn create_page(state: &AppState, c: &Conn, space: &str, title: &str, m
 
 /// Requires a WikiCraft connection.
 pub async fn require(state: &AppState, user: &User) -> ApiResult<Conn> {
-    conn(state, user).await.ok_or_else(|| ApiError::BadRequest("WikiCraft isn't connected (set TASKCRAFT_WIKICRAFT_URL and a token)".into()))
+    conn(state, user).await.ok_or_else(|| ApiError::BadRequest("WikiCraft isn't connected (set _PROTECT_TASKCRAFT_WIKICRAFT_URL_ and a token)".into()))
 }
 
 #[cfg(test)]

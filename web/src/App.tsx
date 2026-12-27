@@ -7,7 +7,7 @@ import { Loading, ToastProvider, useMe, useProject, useSetup } from './ui'
 import { useLiveUpdates } from './live'
 import { applyAccent } from './look'
 import Layout from './components/Layout'
-import { ForgotPassword, Login, Setup, Welcome } from './pages/Auth'
+import { ForcePasswordChange, ForgotPassword, Login, Register, Setup, VerifyEmail, Welcome } from './pages/Auth'
 import { TwoFactorGate, useTwoFactorGate } from './components/Security'
 import { ApprovePage } from './components/Approvals'
 import Home from './pages/Home'
@@ -35,6 +35,8 @@ const Portfolio = lazy(() => import('./pages/Portfolio'))
 const ApiReference = lazy(() => import('./pages/ApiReference'))
 const CliAuthorize = lazy(() => import('./pages/CliAuthorize'))
 const Assets = lazy(() => import('./pages/Assets'))
+const Meetings = lazy(() => import('./pages/Meetings'))
+const MeetingDetail = lazy(() => import('./pages/MeetingDetail'))
 const Tests = lazy(() => import('./pages/Tests'))
 const TestRun = lazy(() => import('./pages/TestRun'))
 
@@ -47,7 +49,7 @@ export default function App() {
   const workspaceName = workspace?.name ?? setup.data?.branding?.name
   const favicon = workspace?.favicon ?? setup.data?.branding?.favicon
   useEffect(() => {
-    document.title = workspaceName || 'TaskCraft'
+    document.title = workspaceName || 'PMS'
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icon && favicon) icon.href = favicon
   }, [workspaceName, favicon])
@@ -69,10 +71,14 @@ export default function App() {
   if (loc.pathname.startsWith('/approve/')) return <ApprovePage />
   if (!user) {
     if (loc.pathname === '/login') return <Login />
+    if (loc.pathname === '/register') return <Register />
+    if (loc.pathname === '/verify-email') return <VerifyEmail />
     if (loc.pathname === '/forgot-password') return <ForgotPassword />
     return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   }
   if (gate.show) return <ToastProvider><TwoFactorGate me={me.data!} onDone={gate.done} /></ToastProvider>
+  // an administrator set a temporary password: choose a new one before going further
+  if (me.data?.mustChangePassword) return <ToastProvider><ForcePasswordChange /></ToastProvider>
   // `tc login` sends the person here to approve the command-line client
   if (loc.pathname === '/cli/authorize') return <Suspense fallback={<Loading />}><CliAuthorize /></Suspense>
   return (
@@ -104,6 +110,8 @@ export default function App() {
             <Route path="/dashboards/:id" element={<Dashboards />} />
             <Route path="/portfolio" element={<Portfolio />} />
             <Route path="/api-reference" element={<ApiReference />} />
+            <Route path="/meetings" element={<Meetings />} />
+            <Route path="/meetings/:id" element={<MeetingDetail />} />
             <Route path="/people" element={<People />} />
             <Route path="/assets" element={<Assets />} />
             <Route path="/assets/:tag" element={<Assets />} />

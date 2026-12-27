@@ -7,7 +7,7 @@ import { Link, NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   SlidersHorizontal, Users, Workflow, Shapes, TextCursorInput, Kanban, Bot, Plug, Trash, Shield, GripVertical, Plus, Pencil, X, Check, ArrowRight,
-  Archive, ArchiveArrowUp, TriangleExclamationPoint, Type, Hash, CircleDot, ListChecks, Calendar, User, SquareCheck, Link as LinkIcon, Puzzle, Search,
+  Archive, ArchiveArrowUp, TriangleExclamationPoint, Type, Hash, CircleDot, ListChecks, Calendar, User, SquareCheck, Link as LinkIcon, Search,
   ExternalLink, BookOpen, Undo2, Info, Lock, LockOpen, Columns3, Funnel, ChevronDown, ChevronRight, FileStack, Timer, Upload, Mail, LifeBuoy, Download, Globe, Stamp, Copy,
 } from 'lucide-react'
 import {
@@ -2174,6 +2174,7 @@ function ComponentsEditor() {
   const people = usePeople().data ?? []
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [color, setColor] = useState<string>(PROJECT_COLORS[0])
   const [deleting, setDeleting] = useState<Project['components'][number] | null>(null)
   const update = (id: string, body: Record<string, unknown>) => {
     patch((p) => ({ ...p, components: p.components.map((c) => (c.id === id ? { ...c, ...body } : c)) }))
@@ -2181,13 +2182,16 @@ function ComponentsEditor() {
   }
   const lead = (id: string | null): Named | null => (id ? { id, name: people.find((p) => p.id === id)?.name ?? '…' } : null)
   return (
-    <Section title={t('Components')} description={t('Parts of the product (like Checkout or API) to sort issues by. A component lead is a contact person, nothing more.')}>
+    <Section title={t('Fields & components: components')} description={t('Custom labels for parts of the product (for example a service, module or team area) to group and filter issues. Renaming or removing a component keeps existing issues and never deletes project data.')}>
+      {project.components.length === 0 && (
+        <p className="faint small">{t('No components yet. Add your own labels below; they are stored per project and can be renamed, recoloured or removed at any time.')}</p>
+      )}
       {project.components.length > 0 && (
         <div className="ps-list">
           {project.components.map((c) => (
             <div key={c.id} className="ps-row ps-comp-row">
-              <Puzzle size={15} className="faint" aria-hidden />
-              <InlineText className="ps-comp-name" value={c.name} label={t('Component name')} onSave={(v) => update(c.id, { name: v })} />
+              <ColorPick value={c.color ?? '#8b8d98'} onChange={(col) => update(c.id, { color: col })} label={t('Colour of {name}', { name: c.name })} />
+              <InlineText className="ps-comp-name" value={c.name} label={t('Component label')} onSave={(v) => update(c.id, { name: v })} />
               <InlineText className="ps-grow" value={c.description ?? ''} required={false} placeholder={t('Description')} label={t('Description of {name}', { name: c.name })} onSave={(v) => update(c.id, { description: v || null })} />
               <span className="ps-comp-lead">
                 <PersonPicker label={t('Component lead')} value={lead(c.leadId)} onChange={(id) => update(c.id, { leadId: id })} />
@@ -2202,21 +2206,25 @@ function ComponentsEditor() {
         onSubmit={async (e) => {
           e.preventDefault()
           if (!name.trim()) return
-          const ok = await run(() => api.post(`/projects/${project.key}/components`, { name: name.trim(), description: description.trim() || null }), t('Component {name} added', { name: name.trim() }))
+          const ok = await run(
+            () => api.post(`/projects/${project.key}/components`, { name: name.trim(), description: description.trim() || null, color }),
+            t('Component {name} added', { name: name.trim() }),
+          )
           if (ok) {
             setName('')
             setDescription('')
           }
         }}
       >
-        <input className="input input-sm ps-comp-name" placeholder={t('New component')} aria-label={t('New component name')} value={name} onChange={(e) => setName(e.target.value)} />
+        <ColorPick value={color} onChange={setColor} label={t('Colour of the new component')} />
+        <input className="input input-sm ps-comp-name" placeholder={t('New component label')} aria-label={t('New component label')} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
         <input className="input input-sm ps-grow" placeholder={t('Description (optional)')} aria-label={t('New component description')} value={description} onChange={(e) => setDescription(e.target.value)} />
         <button className="btn btn-sm btn-primary" type="submit" disabled={!name.trim()}><Plus size={14} /> {t('Add component')}</button>
       </form>
       {deleting && (
         <Confirm
           title={t('Delete component {name}?', { name: deleting.name })}
-          body={<p>{t('Issues in this component keep everything else but lose the component.')}</p>}
+          body={<p>{t('Issues in this component keep everything else but lose the label. Other components and project data stay unchanged.')}</p>}
           confirmLabel={t('Delete component')}
           danger
           onConfirm={() => run(() => api.del(`/components/${deleting.id}`)).then(() => undefined)}

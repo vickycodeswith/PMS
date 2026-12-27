@@ -107,25 +107,13 @@ impl Repo {
 
     async fn call(&self, state: &AppState, method: Method, url: &str, body: Option<Value>) -> GitResult<(u16, Value)> {
         let other = |m: String| GitError::Other(m);
-        let u = Url::parse(url).map_err(|e| other(e.to_string()))?;
-        let host = u.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
-        let port = u.port_or_known_default().unwrap_or(443);
-        let addrs: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((host.as_str(), port)).await.map_err(|e| other(format!("can't resolve {host}: {e}")))?.collect();
-        if addrs.is_empty() {
-            return Err(other(format!("{host} has no address")));
-        }
-        if !state.config.webhook_allow_private
-            && let Some(bad) = addrs.iter().find(|a| crate::webhooks::is_private(a.ip()))
-        {
-            return Err(other(format!(
-                "{host} resolves to a private address ({}); set TASKCRAFT_WEBHOOK_ALLOW_PRIVATE=true for a Git server on your network",
-                bad.ip()
-            )));
-        }
+        let u = crate::webhooks::validate_url(url).map_err(other)?;
+        let host = crate::webhooks::host_name(&u);
+        let addrs = crate::webhooks::resolve_host(&u, state.config.webhook_allow_private, "for a Git server on your network").await.map_err(other)?;
         let client = reqwest::Client::builder()
-            .resolve_to_addrs(&host, &addrs)
+            .resolve_to_addrs(host, &addrs)
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .user_agent(concat!("TaskCraft/", env!("CARGO_PKG_VERSION")))
             .build()

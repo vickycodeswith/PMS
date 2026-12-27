@@ -4,8 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Search, House, FolderKanban, Plus, Moon, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
-  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2,
+  Search, House, FolderKanban, Plus, Moon, Sun, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
+  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen,
 } from 'lucide-react'
 import { Boxes, FlaskConical } from 'lucide-react'
 import { api, ago, type Announcement, type Notification, type SavedView } from '../api'
@@ -97,38 +97,70 @@ export default function Layout() {
   const p = project.data
   const pk = p?.key ?? projectKey?.toUpperCase()
 
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const cur = document.documentElement.dataset.theme
+    if (cur === 'dark') return 'dark'
+    if (cur === 'light' || cur === 'contrast') return 'light'
+    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  })
+  useEffect(() => {
+    const obs = new MutationObserver(() => {
+      const cur = document.documentElement.dataset.theme
+      setTheme(cur === 'dark' || (!cur && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light')
+    })
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => obs.disconnect()
+  }, [])
+  const onToggleTheme = () => {
+    toggleTheme()
+    const cur = document.documentElement.dataset.theme
+    setTheme(cur === 'dark' ? 'dark' : 'light')
+  }
+
   return (
     <CreateCtx.Provider value={startCreate}>
      <TransitionProvider>
       <div className={`shell ${mobileOpen ? 'sidebar-open' : ''}`}>
         <header className="topbar">
-          <button className="icon-btn mobile-only" onClick={() => setMobileOpen((o) => !o)} aria-label={t('Menu')}>
-            <Menu size={18} />
-          </button>
-          <Link to="/" className="logo-link">
-            {me.data?.workspace?.logo ? (
-              <span className="logo">
-                <img className="ws-logo" src={me.data.workspace.logo} alt="" />
-                <span className="logo-text">{me.data.workspace.name}</span>
-              </span>
-            ) : (
-              <Logo />
-            )}
-          </Link>
-          <button className="search-trigger" onClick={() => setPalette(true)}>
-            <Search size={15} /> <span className="search-label">{t('Search issues, projects, actions…')}</span> <span className="spacer" /> <span className="kbd">Ctrl K</span>
-          </button>
-          <span className="spacer" />
-          <button className="btn btn-primary" onClick={() => startCreate()} title={t('Create issue (C)')}>
-            <Plus size={15} /> <span className="create-label">{t('Create')}</span>
-          </button>
-          <TimerChip />
-          <Notifications />
-          <button className="icon-btn theme-btn" onClick={toggleTheme} title={t('Toggle dark mode')} aria-label={t('Toggle dark mode')}>
-            <Moon size={16} />
-          </button>
-          {user && <UserMenu name={user.name} id={user.id} email={user.email} isAdmin={isAdmin} onLogout={logout} />}
+          <div className="topbar-left">
+            <button className="icon-btn mobile-only topbar-icon-btn" onClick={() => setMobileOpen((o) => !o)} aria-label={t('Menu')}>
+              <Menu size={18} />
+            </button>
+            <Link to="/" className="logo-link" aria-label={me.data?.workspace?.name ?? 'PMS'}>
+              <Logo name={me.data?.workspace?.name ?? 'PMS'} src={me.data?.workspace?.logo ?? undefined} />
+            </Link>
+          </div>
+
+          <div className="search-wrapper">
+            <button type="button" className="search-trigger" onClick={() => setPalette(true)}>
+              <Search size={15} aria-hidden />
+              <span className="search-label">{t('Search issues, projects, actions…')}</span>
+              <span className="spacer" />
+              <span className="kbd">Ctrl K</span>
+            </button>
+          </div>
+
+          <div className="topbar-actions">
+            <button type="button" className="btn btn-primary create-btn" onClick={() => startCreate()} title={t('Create issue (C)')}>
+              <Plus size={16} aria-hidden />
+              <span className="create-label">{t('Create')}</span>
+            </button>
+            <TimerChip />
+            <Notifications />
+            <button
+              type="button"
+              className="icon-btn topbar-icon-btn theme-btn"
+              onClick={onToggleTheme}
+              title={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
+              aria-label={t('Toggle dark mode')}
+            >
+              {theme === 'dark' ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
+            </button>
+            {user && <UserMenu name={user.name} id={user.id} email={user.email} isAdmin={isAdmin} onLogout={logout} />}
+          </div>
         </header>
+
+        {mobileOpen && <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden />}
 
         <aside className="sidebar" id="navigation-sidebar">
           {projectKey ? (
@@ -161,6 +193,7 @@ export default function Layout() {
               <NavLink to="/dashboards" className="nav-item"><LayoutDashboard size={16} /> <span className="nav-label">{t('Dashboards')}</span></NavLink>
               <NavLink to="/portfolio" className="nav-item"><Briefcase size={16} /> <span className="nav-label">{t('Portfolio')}</span></NavLink>
               {timeTracking && <NavLink to="/timesheet" className="nav-item"><Timer size={16} /> <span className="nav-label">{t('Timesheet')}</span></NavLink>}
+              <NavLink to="/meetings" className="nav-item"><NotebookPen size={16} /> <span className="nav-label">{t('Meetings & minutes')}</span></NavLink>
               <NavLink to="/people" className="nav-item"><Users size={16} /> <span className="nav-label">{t('People & teams')}</span></NavLink>
               {assetsOn && user?.role !== 'guest' && <NavLink to="/assets" className="nav-item"><Boxes size={16} /> <span className="nav-label">{t('Assets')}</span></NavLink>}
               {(portal || timeTracking) && user?.role !== 'guest' && <NavLink to="/organizations" className="nav-item"><Building2 size={16} /> <span className="nav-label">{t('Organizations')}</span></NavLink>}
@@ -251,8 +284,8 @@ function UserMenu({ name, id, email, isAdmin, onLogout }: { name: string; id: st
   const close = useCallback(() => setOpen(false), [])
   return (
     <>
-      <button ref={setEl} className="icon-btn" style={{ width: 'auto', padding: '0 4px' }} onClick={() => setOpen((o) => !o)} aria-label={t('Account')}>
-        <Avatar name={name} id={id} size={26} />
+      <button ref={setEl} className="icon-btn topbar-icon-btn topbar-avatar-btn" onClick={() => setOpen((o) => !o)} aria-label={t('Account')}>
+        <Avatar name={name} id={id} size={32} />
       </button>
       {open && (
         <Popover anchor={el} onClose={close} align="end" width={240}>
@@ -309,8 +342,8 @@ function Notifications() {
   const unread = n.data?.unread ?? 0
   return (
     <>
-      <button ref={setEl} className="icon-btn" style={{ position: 'relative' }} onClick={() => setOpen((o) => !o)} aria-label={unread ? t('Notifications: {n} unread', { n: unread > 99 ? '99+' : unread }) : t('Notifications')} title={t('Notifications')}>
-        <Bell size={16} />
+      <button ref={setEl} className="icon-btn topbar-icon-btn" style={{ position: 'relative' }} onClick={() => setOpen((o) => !o)} aria-label={unread ? t('Notifications: {n} unread', { n: unread > 99 ? '99+' : unread }) : t('Notifications')} title={t('Notifications')}>
+        <Bell size={17} />
         {unread > 0 && <span className="notif-dot" data-count={unread > 99 ? '99+' : unread} aria-hidden />}
       </button>
       {open && (

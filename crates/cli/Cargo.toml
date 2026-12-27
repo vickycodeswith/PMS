@@ -1,6 +1,6 @@
 [package]
 name = "taskcraft-cli"
-description = "tc — TaskCraft from the command line"
+description = "tc — PMS from the command line"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

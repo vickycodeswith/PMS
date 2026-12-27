@@ -1,6 +1,6 @@
 //! Personal data and how long things are kept.
 //!
-//! - [`export`]: everything TaskCraft holds about one person, as JSON (their own copy from their
+//! - [`export`]: everything PMS holds about one person, as JSON (their own copy from their
 //!   settings, or one an admin makes for them)
 //! - [`purge`]: the workspace's retention rules (`settings.retention`): issues in the trash, the
 //!   audit log, e-mail logs (sent e-mails and received ones) and read notifications older than so

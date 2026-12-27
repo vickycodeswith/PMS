@@ -1,7 +1,7 @@
-//! The web app (`web/dist`): served from `TASKCRAFT_STATIC_DIR` when that directory holds a
+//! The web app (`web/dist`): served from `_PROTECT_TASKCRAFT_STATIC_DIR_` when that directory holds a
 //! build, otherwise from the copy compiled into the binary (release builds embed `web/dist` as it
 //! was at build time; debug builds read it from disk), so a single binary is enough to run
-//! TaskCraft.
+//! PMS.
 //!
 //! Vite's hashed files under `assets/` are cached for a year (`immutable`); the app HTML is
 //! generated on every navigation so browsers see the current workspace favicon up front.
@@ -57,7 +57,7 @@ pub fn source(static_dir: &Path) -> String {
     } else if Embedded::get("index.html").is_some() {
         "embedded in the binary".into()
     } else {
-        "missing (build web/ or set TASKCRAFT_STATIC_DIR)".into()
+        "missing (build web/ or set _PROTECT_TASKCRAFT_STATIC_DIR_)".into()
     }
 }
 
@@ -119,7 +119,9 @@ async fn embedded(State(db): State<PgPool>, req: Request) -> Response {
         // client-side routes (/projects/…, /issues/…) get the app
         None => match Embedded::get("index.html") {
             Some(f) => return render_index(&db, &f.data).await,
-            None => return (StatusCode::NOT_FOUND, "The web app isn't built: run `npm run build` in web/ or set TASKCRAFT_STATIC_DIR.").into_response(),
+            None => {
+                return (StatusCode::NOT_FOUND, "The web app isn't built: run `npm run build` in web/ or set _PROTECT_TASKCRAFT_STATIC_DIR_.").into_response();
+            }
         },
     };
     let etag = format!("\"{}\"", hex::encode(&file.metadata.sha256_hash()[..16]));

@@ -1,5 +1,5 @@
 //! Imported descriptions and comments (wiki markup, Markdown or Textile) as rich text: mentions of
-//! people point to their TaskCraft accounts, references to issues (`#12`, `owner/repo#12`) to the
+//! people point to their PMS accounts, references to issues (`#12`, `owner/repo#12`) to the
 //! imported issues, and images and file links to the imported attachments.
 
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ const CLOSE: char = '\u{E001}';
 
 /// How names in the text are resolved.
 pub trait Names {
-    /// The TaskCraft person (when there is one) and the name of a source user key or name.
+    /// The PMS person (when there is one) and the name of a source user key or name.
     fn person(&self, key: &str) -> (Option<Uuid>, Option<String>);
     /// The key here of the issue a text of `project` refers to (`12`, or `owner/repo` and `12`).
     fn issue(&self, _project: &str, _path: Option<&str>, _number: &str) -> Option<String> {
@@ -50,7 +50,7 @@ pub fn rich(text: &Text, format: Format, names: &dyn Names, files: &HashMap<Stri
     }
 }
 
-/// A TaskCraft document (a project export): mentions point to the people here, `#` references to
+/// A PMS document (a project export): mentions point to the people here, `#` references to
 /// the imported issues, images and file links to the imported files.
 fn document(json: &str, names: &dyn Names, files: &HashMap<String, Uuid>, project: &str) -> Value {
     let Ok(mut doc) = serde_json::from_str::<Value>(json) else { return crate::doc::from_plain(json) };

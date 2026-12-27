@@ -313,7 +313,7 @@ async fn requesters_approve_on_the_portal() {
     const TOKEN: &str = "mail-in-secret";
     let app = spawn_with(|c| {
         c.smtp_url = Some("smtp://127.0.0.1:9".into());
-        c.mail_from = "TaskCraft <tasks@acme.test>".into();
+        c.mail_from = "PMS <tasks@acme.test>".into();
         c.mail_in.mail_in_token = Some(TOKEN.into());
     })
     .await;

@@ -1,4 +1,4 @@
-//! The runner of TaskCraft's AI coding agents.
+//! The runner of PMS's AI coding agents.
 //!
 //! It asks the server for a run, downloads the repository through the server (it holds no Git
 //! token), lets the agent work in a checkout — the built-in agent, which talks to the model

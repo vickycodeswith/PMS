@@ -1,4 +1,4 @@
-//! `tc`: TaskCraft from the command line — list, read, create and move issues, comment, link,
+//! `tc`: PMS from the command line — list, read, create and move issues, comment, link,
 //! log time, run the timer and start branches, for people in a terminal and for scripts
 //! (`--json`). It talks to the REST API described in `crates/server/openapi.json`; every address
 //! it uses is in [`ENDPOINTS`], and a test keeps that list in step with the description.
@@ -77,7 +77,7 @@ fn fail<T>(message: impl Into<String>) -> Res<T> {
 #[command(
     name = "tc",
     version,
-    about = "TaskCraft from the command line",
+    about = "PMS from the command line",
     after_help = "Sign in with `tc login`, or set TASKCRAFT_URL and TASKCRAFT_TOKEN. An issue key left out is taken from the current Git branch."
 )]
 struct Cli {

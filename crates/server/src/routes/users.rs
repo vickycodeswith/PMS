@@ -61,35 +61,66 @@ pub async fn person(State(state): State<AppState>, CurrentUser(user): CurrentUse
 /// All accounts (admins).
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
-    type At = Option<chrono::DateTime<chrono::Utc>>;
-    type Row = (Uuid, String, Option<String>, String, String, Option<String>, chrono::DateTime<chrono::Utc>, At, bool, At);
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        name: String,
+        email: Option<String>,
+        role: String,
+        status: String,
+        title: Option<String>,
+        created_at: chrono::DateTime<chrono::Utc>,
+        last_login_at: Option<chrono::DateTime<chrono::Utc>>,
+        removed: bool,
+        photo_at: Option<chrono::DateTime<chrono::Utc>>,
+        email_verified_at: Option<chrono::DateTime<chrono::Utc>>,
+        must_change_password: bool,
+        invite_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, name, email, role, status, title, created_at, last_login_at, preferences ? 'removed', photo_at FROM users WHERE workspace_id = $1 ORDER BY lower(name)",
+        "SELECT u.id, u.name, u.email, u.role, u.status, u.title, u.created_at, u.last_login_at, u.preferences ? 'removed' AS removed,
+                u.photo_at, u.email_verified_at, u.must_change_password,
+                (SELECT max(l.expires_at) FROM user_links l WHERE l.user_id = u.id AND l.kind = 'invite') AS invite_expires_at
+           FROM users u WHERE u.workspace_id = $1 ORDER BY lower(u.name)",
     )
-            .bind(user.workspace_id)
-            .fetch_all(&state.db)
-            .await?;
+    .bind(user.workspace_id)
+    .fetch_all(&state.db)
+    .await?;
     // how each person signs in: password and / or single sign-on providers
     let mut sign_in = crate::sso::sign_in_methods(&state, user.workspace_id).await?;
+    let now = chrono::Utc::now();
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, name, email, role, status, title, created, last, removed, photo)| json!({
-                "id": id, "name": name, "email": email, "role": role, "status": status, "title": title, "createdAt": created, "lastLoginAt": last,
-                "removed": removed, "photo": crate::photos::url(id, photo),
-                "signIn": sign_in.remove(&id),
-            }))
+            .map(|r| {
+                let invite_active = r.invite_expires_at.is_some_and(|e| e > now);
+                json!({
+                    "id": r.id, "name": r.name, "email": r.email, "role": r.role, "status": r.status, "title": r.title,
+                    "createdAt": r.created_at, "lastLoginAt": r.last_login_at, "removed": r.removed,
+                    "photo": crate::photos::url(r.id, r.photo_at),
+                    "emailVerifiedAt": r.email_verified_at, "mustChangePassword": r.must_change_password,
+                    "inviteExpiresAt": r.invite_expires_at, "inviteActive": invite_active,
+                    "signIn": sign_in.remove(&r.id),
+                })
+            })
             .collect::<Vec<_>>()
     )))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NewUser {
     name: String,
     email: String,
     role: Option<String>,
     /// set a password right away; without one an invitation link is returned (and e-mailed
-    /// when mail is configured)
+    /// when mail is configured and `sendEmail` is not false)
     password: Option<String>,
+    /// optional confirmation checked against `password` when supplied
+    confirm_password: Option<String>,
+    /// optional teams to add the person to
+    team_ids: Option<Vec<Uuid>>,
+    /// false for the manual Gmail workflow: no SMTP e-mail is queued by the server
+    send_email: Option<bool>,
 }
 
 fn valid_role(r: &str) -> ApiResult<()> {
@@ -108,37 +139,66 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     if req.password.is_some() && !crate::sso::passwords_enabled(&state) {
         return Err(ApiError::bad("password sign-in is turned off; invite people to sign in through single sign-on"));
     }
-    let hash = match &req.password {
-        Some(p) if !p.is_empty() => {
-            super::auth::validate_password(p)?;
-            Some(hash_password(p.clone()).await?)
+    let password = req.password.as_deref().filter(|p| !p.is_empty());
+    let hash = match password {
+        Some(p) => {
+            if let Some(confirm) = req.confirm_password.as_deref()
+                && confirm != p
+            {
+                return Err(ApiError::bad("the passwords don't match"));
+            }
+            super::auth::validate_strong_password(p)?;
+            Some(hash_password(p.to_string()).await?)
         }
-        _ => None,
+        None => None,
     };
+    let team_ids = req.team_ids.unwrap_or_default();
+    let mut tx = state.db.begin().await?;
+    for team in &team_ids {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM teams WHERE id = $1 AND workspace_id = $2)")
+            .bind(team)
+            .bind(user.workspace_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !exists {
+            return Err(ApiError::bad("one of the selected teams doesn't exist"));
+        }
+    }
     let id = new_id();
-    sqlx::query("INSERT INTO users (id, workspace_id, email, name, role, password_hash, status) VALUES ($1, $2, $3, $4, $5, $6, $7)")
-        .bind(id)
-        .bind(user.workspace_id)
-        .bind(&email)
-        .bind(name)
-        .bind(&role)
-        .bind(&hash)
-        .bind(if hash.is_some() { "active" } else { "invited" })
-        .execute(&state.db)
-        .await
-        .map_err(|e| match ApiError::from(e) {
-            ApiError::Conflict(_) => ApiError::Conflict("someone with this e-mail address already has an account".into()),
-            other => other,
-        })?;
-    let (invite, emailed) = if hash.is_none() {
+    sqlx::query(
+        "INSERT INTO users (id, workspace_id, email, name, role, password_hash, status, email_verified_at, must_change_password)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END, $8)",
+    )
+    .bind(id)
+    .bind(user.workspace_id)
+    .bind(&email)
+    .bind(name)
+    .bind(&role)
+    .bind(&hash)
+    .bind(if hash.is_some() { "active" } else { "invited" })
+    .bind(hash.is_some())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| match ApiError::from(e) {
+        ApiError::Conflict(_) => ApiError::Conflict("someone with this e-mail address already has an account".into()),
+        other => other,
+    })?;
+    for team in &team_ids {
+        sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(team).bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    let send_email = req.send_email.unwrap_or(true);
+    let (invite, emailed, invitation) = if hash.is_none() {
         let url = super::auth::user_link(&state, id, "invite").await?;
-        let emailed = super::email::send_invitation(&state, &user, &email, name, &url).await;
-        (Some(url), emailed)
+        let emailed = if send_email { super::email::send_invitation(&state, &user, &email, name, &url).await } else { false };
+        let (subject, body) = super::email::invitation_content(&state, &user, name, &email, &role, &url).await;
+        let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
+        (Some(url.clone()), emailed, Some(json!({"to": email, "subject": subject, "body": body, "url": url, "role": role, "expiresAt": expires_at})))
     } else {
-        (None, false)
+        (None, false, None)
     };
-    audit(&state, user.workspace_id, Some(user.id), "user.created", Some(email), json!({"role": role})).await;
-    Ok((StatusCode::CREATED, Json(json!({"id": id, "inviteUrl": invite, "emailed": emailed}))))
+    audit(&state, user.workspace_id, Some(user.id), "user.created", Some(email), json!({"role": role, "teamIds": team_ids})).await;
+    Ok((StatusCode::CREATED, Json(json!({"id": id, "inviteUrl": invite, "emailed": emailed, "invitation": invitation}))))
 }
 
 #[derive(Deserialize)]
@@ -160,7 +220,7 @@ pub async fn export(State(state): State<AppState>, CurrentUser(user): CurrentUse
     download(crate::privacy::export(&state, id).await?)
 }
 
-/// `GET /me/export` — everything TaskCraft holds about the caller, as a download.
+/// `GET /me/export` — everything PMS holds about the caller, as a download.
 pub async fn export_me(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<axum::response::Response> {
     crate::app::audit(&state, user.workspace_id, Some(user.id), "user.exported", Some(user.id.to_string()), serde_json::json!({"self": true})).await;
     download(crate::privacy::export(&state, user.id).await?)
@@ -181,12 +241,13 @@ fn download(v: serde_json::Value) -> ApiResult<axum::response::Response> {
 
 pub async fn update(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>, Json(req): Json<UserUpdate>) -> ApiResult<StatusCode> {
     require_admin(&user)?;
-    let (target_role, removed): (String, bool) = sqlx::query_as("SELECT role, preferences ? 'removed' FROM users WHERE id = $1 AND workspace_id = $2")
-        .bind(id)
-        .bind(user.workspace_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(ApiError::NotFound("user"))?;
+    let (target_role, target_status, removed): (String, String, bool) =
+        sqlx::query_as("SELECT role, status, preferences ? 'removed' FROM users WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(user.workspace_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(ApiError::NotFound("user"))?;
     if removed {
         return Err(ApiError::bad("this person was removed"));
     }
@@ -204,7 +265,14 @@ pub async fn update(State(state): State<AppState>, CurrentUser(user): CurrentUse
         if id == user.id {
             return Err(ApiError::bad("you can't deactivate yourself"));
         }
-        sqlx::query("UPDATE users SET status = $2 WHERE id = $1 AND (status <> 'invited' OR $2 = 'deactivated')").bind(id).bind(s).execute(&state.db).await?;
+        if s == "active" && target_status == "pending" {
+            return Err(ApiError::bad("this person must verify their e-mail address before signing in"));
+        }
+        sqlx::query("UPDATE users SET status = $2 WHERE id = $1 AND status <> 'pending' AND (status <> 'invited' OR $2 = 'deactivated')")
+            .bind(id)
+            .bind(s)
+            .execute(&state.db)
+            .await?;
         if s == "deactivated" {
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&state.db).await?;
             sqlx::query("DELETE FROM api_tokens WHERE user_id = $1").bind(id).execute(&state.db).await?;
@@ -267,6 +335,7 @@ pub async fn remove(State(state): State<AppState>, CurrentUser(user): CurrentUse
         "DELETE FROM view_stars WHERE user_id = $1",
         "DELETE FROM issue_watchers WHERE user_id = $1",
         "DELETE FROM team_members WHERE user_id = $1",
+        "DELETE FROM employees WHERE user_id = $1",
         "DELETE FROM project_members WHERE subject_type = 'user' AND subject_id = $1",
         "DELETE FROM views WHERE owner_id = $1 AND NOT shared",
         "DELETE FROM dashboards WHERE owner_id = $1 AND NOT shared",
@@ -289,12 +358,16 @@ pub async fn remove(State(state): State<AppState>, CurrentUser(user): CurrentUse
 /// pass on; also e-mailed to the person when mail is configured.
 pub async fn reset_link(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
-    let (status, name, email): (String, String, Option<String>) = sqlx::query_as("SELECT status, name, email FROM users WHERE id = $1 AND workspace_id = $2")
-        .bind(id)
-        .bind(user.workspace_id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or(ApiError::NotFound("user"))?;
+    let (status, name, email, role): (String, String, Option<String>, String) =
+        sqlx::query_as("SELECT status, name, email, role FROM users WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(user.workspace_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(ApiError::NotFound("user"))?;
+    if status == "pending" {
+        return Err(ApiError::bad("this person hasn't verified their e-mail address yet; send a new verification link instead"));
+    }
     let invite = status == "invited";
     if !invite && !crate::sso::passwords_enabled(&state) {
         return Err(ApiError::bad("password sign-in is turned off; people sign in through single sign-on"));
@@ -305,6 +378,89 @@ pub async fn reset_link(State(state): State<AppState>, CurrentUser(user): Curren
         Some(to) => super::email::send_reset_link(&state, &user, to, &name, &url).await,
         None => false,
     };
+    let invitation = if invite {
+        let to = email.clone().unwrap_or_default();
+        let (subject, body) = super::email::invitation_content(&state, &user, &name, &to, &role, &url).await;
+        Some(json!({"to": to, "subject": subject, "body": body, "url": url, "role": role}))
+    } else {
+        None
+    };
+    Ok(Json(json!({"url": url, "emailed": emailed, "invitation": invitation})))
+}
+
+/// `POST /users/{id}/invitation/resend` — creates a fresh invitation link and returns the
+/// complete manual Gmail message. SMTP is only queued when `sendEmail` is true; the default
+/// for the manual Gmail workflow is not to send automatically.
+pub async fn resend_invitation(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&user)?;
+    let (status, name, email, role): (String, String, Option<String>, String) =
+        sqlx::query_as("SELECT status, name, email, role FROM users WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(user.workspace_id)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or(ApiError::NotFound("user"))?;
+    if status != "invited" {
+        return Err(ApiError::bad("only people with a pending invitation can be re-invited"));
+    }
+    if !crate::sso::passwords_enabled(&state) {
+        return Err(ApiError::bad("password sign-in is turned off; invite people to sign in through single sign-on"));
+    }
+    let url = super::auth::user_link(&state, id, "invite").await?;
+    let send_email = req.get("sendEmail").and_then(|v| v.as_bool()).unwrap_or(false);
+    let to = email.clone().unwrap_or_default();
+    let emailed = if send_email && !to.is_empty() { super::email::send_invitation(&state, &user, &to, &name, &url).await } else { false };
+    let (subject, body) = super::email::invitation_content(&state, &user, &name, &to, &role, &url).await;
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
+    audit(&state, user.workspace_id, Some(user.id), "user.invitation_resent", Some(id.to_string()), json!({"role": role, "emailed": emailed})).await;
+    Ok(Json(json!({
+        "url": url, "emailed": emailed,
+        "invitation": {"to": to, "subject": subject, "body": body, "url": url, "role": role, "expiresAt": expires_at},
+    })))
+}
+
+/// `DELETE /users/{id}/invitation` — revokes pending invitation links and deactivates an
+/// invited account so the link can no longer be used.
+pub async fn revoke_invitation(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM users WHERE id = $1 AND workspace_id = $2").bind(id).bind(user.workspace_id).fetch_optional(&state.db).await?;
+    let status = status.ok_or(ApiError::NotFound("user"))?;
+    if status != "invited" {
+        return Err(ApiError::bad("only a pending invitation can be revoked"));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'invite'").bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE users SET status = 'deactivated' WHERE id = $1 AND status = 'invited'").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit(&state, user.workspace_id, Some(user.id), "user.invitation_revoked", Some(id.to_string()), json!({})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /users/{id}/verification-link` — creates and optionally e-mails a fresh verification
+/// link for a pending self-registration, so an admin can pass it on when SMTP is unavailable.
+pub async fn verification_link(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+    require_admin(&user)?;
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT status, name, email FROM users WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(user.workspace_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let (status, name, email) = row.ok_or(ApiError::NotFound("user"))?;
+    if status != "pending" {
+        return Err(ApiError::bad("this person has already verified their e-mail address"));
+    }
+    let url = super::auth::verification_link(&state, id).await?;
+    let emailed = match email.as_deref().filter(|e| !e.is_empty()) {
+        Some(to) => super::email::send_verification(&state, user.workspace_id, to, &name, &url).await,
+        None => false,
+    };
+    audit(&state, user.workspace_id, Some(user.id), "user.verification_link", Some(id.to_string()), json!({"emailed": emailed})).await;
     Ok(Json(json!({"url": url, "emailed": emailed})))
 }
 

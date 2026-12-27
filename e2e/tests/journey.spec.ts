@@ -20,7 +20,7 @@ test('setup with sample data', async ({ page }) => {
   await page.getByLabel('Workspace name').fill('Acme')
   await page.getByLabel('Your name').fill('Olivia Owner')
   await page.getByLabel('E-mail').fill(OWNER.email)
-  await page.getByLabel('Password').fill(OWNER.password)
+  await page.getByLabel('Password', { exact: true }).fill(OWNER.password)
   await page.getByRole('button', { name: 'Create workspace' }).click()
   await expect(page.getByRole('heading', { name: /Olivia/ })).toBeVisible({ timeout: 60_000 })
   await expect(page.getByRole('link', { name: /Web Platform/ }).first()).toBeVisible()
@@ -30,7 +30,7 @@ test('setup with sample data', async ({ page }) => {
 async function login(page: Page) {
   await page.goto('/login')
   await page.getByLabel('E-mail').fill(OWNER.email)
-  await page.getByLabel('Password').fill(OWNER.password)
+  await page.getByLabel('Password', { exact: true }).fill(OWNER.password)
   await page.getByRole('button', { name: 'Log in' }).click()
   await expect(page.getByRole('heading', { name: /Olivia/ })).toBeVisible()
 }
@@ -472,19 +472,27 @@ test('git: a token for creating branches from issues', async ({ page }) => {
   await login(page)
   await page.goto('/projects/WEB/settings/integrations')
   await page.getByRole('button', { name: 'Connect a repository' }).click()
-  let dialog = page.getByRole('dialog')
-  await dialog.getByLabel(/address/i).first().fill('http://127.0.0.1:9/acme/web')
-  await dialog.getByRole('button', { name: /^Connect/ }).click()
-  await page.getByRole('dialog').getByRole('button', { name: /Done|Close/ }).first().click()
+  const connectDialog = page.getByRole('dialog', { name: /Connect a repository/ })
+  await connectDialog.getByLabel(/address/i).first().fill('http://127.0.0.1:9/acme/web')
+  await connectDialog.getByRole('button', { name: /^Connect/ }).click()
+  // wait for the webhook setup dialog to replace the connect dialog before closing it,
+  // so we never click ConnectDialog's header Close button while the POST is still in flight
+  const secretDialog = page.getByRole('dialog', { name: /Set up the webhook for acme\/web/ })
+  await expect(secretDialog).toBeVisible()
+  await secretDialog.getByRole('button', { name: 'Close' }).last().click()
+  await expect(secretDialog).toBeHidden()
   // no Git server answers there: the token is tried when saved, and the dialog says so
   await page.getByRole('button', { name: 'Creating branches in acme/web' }).click()
-  dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
-  await dialog.getByLabel('Token').fill('ghp_example')
+  const apiDialog = page.getByRole('dialog', { name: /Create branches in acme\/web/ })
+  await expect(apiDialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  await apiDialog.getByLabel('Token').fill('ghp_example')
   await a11y(page, '[role=dialog]')
-  await dialog.getByRole('button', { name: 'Save' }).click()
-  await expect(dialog.getByRole('alert')).toContainText(/didn’t answer|didn't answer|private address/)
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const saveRes = page.waitForResponse((r) => r.url().includes('/api/git-integrations/') && r.url().endsWith('/api') && r.request().method() === 'PUT')
+  await apiDialog.getByRole('button', { name: 'Save' }).click()
+  expect((await saveRes).status()).toBe(400)
+  await expect(apiDialog.getByRole('alert')).toContainText(/didn’t answer|didn't answer|private address/)
+  await apiDialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(apiDialog).toBeHidden()
   // the issue offers the branch name (no "Create branch" without a working token)
   await page.goto('/issues/WEB-1')
   await expect(page.getByRole('heading', { name: 'Development' })).toBeVisible()
@@ -612,6 +620,7 @@ test('customers: a project belongs to one, time is reported and priced per custo
   await page.getByLabel('Customer').selectOption({ label: 'Acme Ltd (C-1001)' })
   await page.getByRole('button', { name: /^Save/ }).first().click()
   await expect(page.getByLabel('Customer')).toHaveValue(acme)
+
   // log time on one of its issues: the project's customer is the default
   const key = await page.evaluate(async () => {
     const r = await fetch('/api/issues', { method: 'POST', headers: { 'content-type': 'application/json', 'x-taskcraft': '1' }, body: JSON.stringify({ projectKey: 'OPS', title: 'Billable work' }) })
@@ -622,8 +631,20 @@ test('customers: a project belongs to one, time is reported and priced per custo
   await expect(page.getByLabel('Customer')).toContainText('For Acme Ltd (the project’s)')
   await page.getByLabel('Time spent').fill('2h')
   await page.getByLabel('Billable').check()
+  const worklogResponse = page.waitForResponse((response) =>
+    response.url().includes(`/api/issues/${key}/worklogs`) &&
+    response.request().method() === 'POST'
+  )
+
   await page.getByRole('button', { name: 'Log time' }).click()
-  await expect(page.getByText('billable').first()).toBeVisible()
+
+  const savedWorklog = await worklogResponse
+  expect(savedWorklog.status()).toBe(201)
+  expect(await savedWorklog.json()).toMatchObject({ minutes: 120 })
+
+  await expect(page.locator('table.list')).toContainText('2h')
+  await expect(page.locator('table.list')).toContainText('billable')
+
   // rates and the currency
   await page.goto('/admin/time')
   await page.getByLabel('Currency').fill('CHF')

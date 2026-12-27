@@ -1,4 +1,4 @@
-//! TaskCraft server: HTTP API, live updates, background workers and CLI.
+//! PMS server: HTTP API, live updates, background workers and CLI.
 
 pub mod absences;
 pub mod access;
@@ -25,6 +25,7 @@ pub mod features;
 pub mod files;
 pub mod git;
 pub mod gitapi;
+pub mod hrm;
 pub mod i18n;
 pub mod importer;
 pub mod issues;

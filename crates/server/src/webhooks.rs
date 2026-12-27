@@ -64,7 +64,7 @@ pub fn is_private(ip: IpAddr) -> bool {
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
-                || v6.to_ipv4_mapped().is_some_and(|v4| is_private(IpAddr::V4(v4)))
+                || v6.to_ipv4().is_some_and(|v4| is_private(IpAddr::V4(v4)))
         }
     }
 }
@@ -83,18 +83,37 @@ pub fn validate_url(url: &str) -> Result<Url, String> {
     Ok(u)
 }
 
+/// The URL's host without IPv6 brackets (as `reqwest::ClientBuilder::resolve_to_addrs` expects).
+pub(crate) fn host_name(u: &Url) -> &str {
+    u.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']')
+}
+
+const DNS_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Every address of the URL's host, all checked; a client pinned to them tries them in turn.
-async fn resolve(u: &Url, allow_private: bool) -> Result<Vec<SocketAddr>, String> {
-    let host = u.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
+/// IP literals skip the OS DNS resolver; hostname lookups are bounded by `DNS_TIMEOUT`.
+pub(crate) async fn resolve_host(u: &Url, allow_private: bool, private_hint: &str) -> Result<Vec<SocketAddr>, String> {
+    let host = host_name(u);
     let port = u.port_or_known_default().unwrap_or(443);
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|e| format!("can't resolve {host}: {e}"))?.collect();
+    let addrs: Vec<SocketAddr> = match host.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => tokio::time::timeout(DNS_TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| format!("resolving {host} timed out"))?
+            .map_err(|e| format!("can't resolve {host}: {e}"))?
+            .collect(),
+    };
     if addrs.is_empty() {
         return Err(format!("{host} has no address"));
     }
     if !allow_private && let Some(bad) = addrs.iter().find(|a| is_private(a.ip())) {
-        return Err(format!("{host} resolves to a private address ({}); set TASKCRAFT_WEBHOOK_ALLOW_PRIVATE=true for internal targets", bad.ip()));
+        return Err(format!("{host} resolves to a private address ({}); set TASKCRAFT_WEBHOOK_ALLOW_PRIVATE=true {private_hint}", bad.ip()));
     }
     Ok(addrs)
+}
+
+async fn resolve(u: &Url, allow_private: bool) -> Result<Vec<SocketAddr>, String> {
+    resolve_host(u, allow_private, "for internal targets").await
 }
 
 /// A client for one request to `u`, pinned to the addresses that were checked (private ones only
@@ -102,8 +121,9 @@ async fn resolve(u: &Url, allow_private: bool) -> Result<Vec<SocketAddr>, String
 pub async fn pinned_client(state: &AppState, u: &Url, timeout_secs: u64) -> Result<reqwest::Client, String> {
     let addrs = resolve(u, state.config.webhook_allow_private).await?;
     reqwest::Client::builder()
-        .resolve_to_addrs(u.host_str().unwrap_or_default(), &addrs)
+        .resolve_to_addrs(host_name(u), &addrs)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(timeout_secs.min(10)))
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(concat!("TaskCraft/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -144,11 +164,12 @@ pub async fn send_chat(state: &AppState, url: &str, body: &Value) -> Result<u16,
 async fn post(state: &AppState, url: &str, body: Vec<u8>, signed: Option<(&str, &str)>) -> Result<u16, String> {
     let u = validate_url(url)?;
     let addrs = resolve(&u, state.config.webhook_allow_private).await?;
-    let host = u.host_str().unwrap_or_default().to_string();
+    let host = host_name(&u);
     // pinned to the checked addresses: a second DNS answer can't redirect the request
     let client = reqwest::Client::builder()
-        .resolve_to_addrs(&host, &addrs)
+        .resolve_to_addrs(host, &addrs)
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(10))
         .user_agent(concat!("TaskCraft-Webhooks/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -223,12 +244,47 @@ mod tests {
     fn signature_and_addresses() {
         // RFC 4231 test case 2
         assert_eq!(sign("Jefe", b"what do ya want for nothing?"), "sha256=5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-        assert!(is_private("127.0.0.1".parse().unwrap()));
-        assert!(is_private("10.1.2.3".parse().unwrap()));
-        assert!(is_private("::ffff:192.168.1.1".parse().unwrap()));
-        assert!(!is_private("1.1.1.1".parse().unwrap()));
+        for priv_ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+            "::ffff:169.254.169.254",
+            "::127.0.0.1",
+        ] {
+            assert!(is_private(priv_ip.parse().unwrap()), "expected private: {priv_ip}");
+        }
+        for pub_ip in ["1.1.1.1", "::ffff:1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(!is_private(pub_ip.parse().unwrap()), "expected public: {pub_ip}");
+        }
         assert!(validate_url("ftp://x").is_err());
         assert!(validate_url("https://u:p@x.com").is_err());
         assert!(validate_url("https://hooks.example.com/x").is_ok());
+        assert_eq!(host_name(&validate_url("http://[::1]:9/x").unwrap()), "::1");
+    }
+
+    #[tokio::test]
+    async fn resolve_host_blocks_private_ip_literals() {
+        let v4 = validate_url("http://127.0.0.1:9/repos/acme/web").unwrap();
+        let err = resolve_host(&v4, false, "for a Git server on your network").await.unwrap_err();
+        assert!(err.contains("private address (127.0.0.1)"), "{err}");
+        let v6 = validate_url("http://[::1]:9/repos/acme/web").unwrap();
+        let err = resolve_host(&v6, false, "for a Git server on your network").await.unwrap_err();
+        assert!(err.contains("private address (::1)"), "{err}");
+        let mapped = validate_url("http://[::ffff:127.0.0.1]:9/repos/acme/web").unwrap();
+        let err = resolve_host(&mapped, false, "for a Git server on your network").await.unwrap_err();
+        assert!(err.contains("private address (::ffff:127.0.0.1)"), "{err}");
+        let allowed = resolve_host(&v4, true, "for a Git server on your network").await.unwrap();
+        assert_eq!(allowed, vec!["127.0.0.1:9".parse().unwrap()]);
     }
 }

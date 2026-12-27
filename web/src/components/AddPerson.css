@@ -1,0 +1,32 @@
+/* Add person, invitations and manual Gmail workflow (inv-*). */
+.adm-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.adm-roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.adm-roles .template { color: var(--text); }
+.adm-foot-msg { margin-inline-end: auto; align-self: center; }
+.adm-link p { margin: 0 0 10px; }
+.adm-link .faint { margin: 8px 0 0; }
+.adm-team-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.adm-team-opt { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 13px; cursor: pointer; background: var(--bg); }
+.adm-team-opt:hover { background: var(--bg-hover); }
+.adm-team-opt.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.adm-team-opt input { margin: 0; accent-color: var(--accent); }
+
+.inv-methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.inv-method { display: flex; flex-direction: column; gap: 5px; align-items: flex-start; text-align: start; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg); color: var(--text); cursor: pointer; }
+.inv-method:hover { background: var(--bg-hover); }
+.inv-method.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); background: var(--bg); }
+.inv-method:disabled { opacity: .55; cursor: not-allowed; }
+.inv-method strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }
+
+.inv-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.inv-result .st-copy, .inv-result .adm-link .faint { margin-top: 6px; }
+.inv-preview { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-soft); padding: 8px 10px; }
+.inv-preview summary { cursor: pointer; font-weight: 550; color: var(--text-soft); }
+.inv-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 10px 0 8px; font-size: 12.5px; }
+.inv-meta dt { color: var(--text-faint); }
+.inv-meta dd { margin: 0; overflow-wrap: anywhere; }
+.inv-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; max-height: 240px; overflow-y: auto; }
+
+@media (max-width: 640px) {
+  .adm-grid2, .adm-roles, .inv-methods { grid-template-columns: minmax(0, 1fr); }
+}

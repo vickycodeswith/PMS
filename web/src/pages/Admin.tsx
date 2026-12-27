@@ -5,26 +5,27 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BackupImportTab } from './BackupImport'
 import {
   Archive, ArchiveRestore, CalendarOff, Check, Link2, RotateCcw, ChevronDown, CircleDot, Clock, Download, Ellipsis, FolderKanban, HardDrive, LayoutDashboard, Link, Mail, MessageSquare, Paperclip, Pencil, Plus, ScrollText, Search, Send, Shield, ShieldOff, Trash,
-  UserCheck, UserPlus, UserX, Users, Webhook, Upload, ImageOff,
+  UserCheck, UserPlus, UserX, Users, Webhook, Upload, ImageOff, IdCard, Ban,
 } from 'lucide-react'
 import { Bot, KeyRound, Puzzle } from 'lucide-react'
 import AgentsTab from './Agents'
 import BillingSettings from './Billing'
 import ExtensionsTab from './Extensions'
 import ProvisioningTab from './Provisioning'
-import { api, ago, dateTime, shortDate, type Feature, type LinkType, type Me, type TimeCategory } from '../api'
+import { api, ago, dateTime, shortDate, type Employee, type Feature, type HrmImportResult, type HrmStatus, type InvitationContent, type LinkType, type Me, type TimeCategory } from '../api'
 import { linkTypeLabel, useLinkTypes } from '../components/IssueView'
 import { AdminTimeOff } from '../components/TimeOff'
-import { Avatar, Confirm, Empty, ErrorBox, Loading, Logo, Modal, PopButton, Tabs, useMe, usePeople, useProjects, useSetup, useToast } from '../ui'
+import { Avatar, Confirm, Empty, ErrorBox, Loading, Logo, Modal, PopButton, Tabs, useMe, usePeople, useProjects, useToast } from '../ui'
 import { PROJECT_COLORS } from '../icons'
 import { CopyField, Switch, nowIn, timeZones } from './Settings'
 import { DeleteTeam, TeamDialog, TeamMembers, useTeams, type Team } from './People'
+import { AddPerson, InvitationResult, LinkResult } from '../components/AddPerson'
 import { SignInBadges, useSignInOptions, type SignInMethods } from '../components/Sso'
 import { ResetTwoFactor, TwoFactorPolicy, canResetTwoFactor, useTwoFactorPolicy } from '../components/Security'
 import './Admin.css'
 
-type Tab = 'overview' | 'users' | 'teams' | 'provisioning' | 'timeoff' | 'links' | 'time' | 'webhooks' | 'extensions' | 'agents' | 'import' | 'audit'
-const TABS: Tab[] = ['overview', 'users', 'teams', 'provisioning', 'timeoff', 'links', 'time', 'webhooks', 'extensions', 'agents', 'import', 'audit']
+type Tab = 'overview' | 'users' | 'employees' | 'teams' | 'provisioning' | 'timeoff' | 'links' | 'time' | 'webhooks' | 'extensions' | 'agents' | 'import' | 'audit'
+const TABS: Tab[] = ['overview', 'users', 'employees', 'teams', 'provisioning', 'timeoff', 'links', 'time', 'webhooks', 'extensions', 'agents', 'import', 'audit']
 
 export default function Admin() {
   const me = useMe().data
@@ -56,6 +57,7 @@ export default function Admin() {
         tabs={[
           { id: 'overview', label: <><LayoutDashboard size={14} /> {t('Overview')}</> },
           { id: 'users', label: <><Users size={14} /> {t('Users')}</> },
+          { id: 'employees', label: <><IdCard size={14} /> {t('Employees')}</> },
           { id: 'teams', label: <><CircleDot size={14} /> {t('Teams')}</> },
           { id: 'provisioning', label: <><KeyRound size={14} /> {t('Provisioning')}</> },
           { id: 'timeoff', label: <><CalendarOff size={14} /> {t('Time off')}</> },
@@ -70,6 +72,7 @@ export default function Admin() {
       />
       {tab === 'overview' && <Overview me={me} />}
       {tab === 'users' && <UsersTab me={me} />}
+      {tab === 'employees' && <EmployeesTab />}
       {tab === 'teams' && <TeamsTab />}
       {tab === 'provisioning' && <ProvisioningTab />}
       {tab === 'timeoff' && <AdminTimeOff />}
@@ -244,6 +247,13 @@ function WorkspaceForm({ me }: { me: Me }) {
   const [tz, setTz] = useState(ws.timeZone ?? '')
   const [dateFormat, setDateFormat] = useState<string>(ws.dateFormat ?? '')
   const [projectCreationOverride, setProjectCreationOverride] = useState<boolean | null>(null)
+  const mp = ws.meetings ?? {}
+  const [allowMemberCompany, setAllowMemberCompany] = useState(mp.allowMemberCompanyMeetings !== false)
+  const [allowMemberProject, setAllowMemberProject] = useState(mp.allowMemberProjectMeetings !== false)
+  const [allowParticipantMinutes, setAllowParticipantMinutes] = useState(mp.allowParticipantMinutes !== false)
+  const savedMemberCompany = mp.allowMemberCompanyMeetings !== false
+  const savedMemberProject = mp.allowMemberProjectMeetings !== false
+  const savedParticipantMinutes = mp.allowParticipantMinutes !== false
   const zones = useMemo(() => timeZones(ws.timeZone ?? ''), [ws.timeZone])
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -253,7 +263,8 @@ function WorkspaceForm({ me }: { me: Me }) {
   const projectCreationChanged = adminOnlyProjectCreation !== projectCreationRestricted
   const dirty =
     name.trim() !== ws.name || accent !== (ws.accentColor ?? '') || lang !== (ws.defaultLanguage ?? '') || weekStart !== (ws.weekStart === 'sunday' ? 'sunday' : 'monday') ||
-    tz !== (ws.timeZone ?? '') || dateFormat !== (ws.dateFormat ?? '') || projectCreationChanged
+    tz !== (ws.timeZone ?? '') || dateFormat !== (ws.dateFormat ?? '') || projectCreationChanged ||
+    allowMemberCompany !== savedMemberCompany || allowMemberProject !== savedMemberProject || allowParticipantMinutes !== savedParticipantMinutes
   const save = async (e: FormEvent) => {
     e.preventDefault()
     if (!name.trim()) return setErr(t('The workspace needs a name.'))
@@ -264,6 +275,11 @@ function WorkspaceForm({ me }: { me: Me }) {
       await api.put('/admin/workspace', {
         name: name.trim(), accentColor: accent ? accent.toLowerCase() : null, defaultLanguage: lang || null, weekStart, timeZone: tz || null, dateFormat: dateFormat || null,
         ...(projectCreationChanged ? { adminOnlyProjectCreation } : {}),
+        meetings: {
+          allowMemberCompanyMeetings: allowMemberCompany,
+          allowMemberProjectMeetings: allowMemberProject,
+          allowParticipantMinutes,
+        },
       })
       await Promise.all([qc.invalidateQueries({ queryKey: ['me'] }), qc.invalidateQueries({ queryKey: ['setup'] })])
       setProjectCreationOverride(null)
@@ -338,6 +354,22 @@ function WorkspaceForm({ me }: { me: Me }) {
             <input type="checkbox" checked={adminOnlyProjectCreation} onChange={(e) => setProjectCreationOverride(e.target.checked === projectCreationRestricted ? null : e.target.checked)} />
             {t('Only workspace admins can create or clone projects')}
           </label>
+        </div>
+        <div className="field adm-meeting-policy">
+          <span className="field-label">{t('Meetings & minutes')}</span>
+          <label className="row small">
+            <input type="checkbox" checked={allowMemberCompany} onChange={(e) => setAllowMemberCompany(e.target.checked)} />
+            {t('Members can create general company meetings')}
+          </label>
+          <label className="row small">
+            <input type="checkbox" checked={allowMemberProject} onChange={(e) => setAllowMemberProject(e.target.checked)} />
+            {t('Members can create project meetings for projects they can access')}
+          </label>
+          <label className="row small">
+            <input type="checkbox" checked={allowParticipantMinutes} onChange={(e) => setAllowParticipantMinutes(e.target.checked)} />
+            {t('Participants can add discussion notes, decisions and action items')}
+          </label>
+          <span className="field-hint">{t('Administrators always manage meetings. Employees can also be allowed individually on the Employees tab. Guests only see meetings they are invited to or projects they can access.')}</span>
         </div>
       </div>
       <div className="adm-card-foot">
@@ -687,10 +719,14 @@ interface AdminUser {
   name: string
   email: string | null
   role: 'owner' | 'admin' | 'member' | 'guest'
-  status: 'active' | 'invited' | 'deactivated'
+  status: 'active' | 'invited' | 'pending' | 'deactivated'
   title: string | null
   createdAt: string
   lastLoginAt: string | null
+  emailVerifiedAt?: string | null
+  mustChangePassword?: boolean
+  inviteExpiresAt?: string | null
+  inviteActive?: boolean
   /** password and / or single sign-on providers */
   signIn?: SignInMethods | null
   /** removed for good (anonymized; the history stays) */
@@ -710,6 +746,7 @@ function StatusBadge({ status, removed }: { status: AdminUser['status']; removed
   if (removed) return <span className="badge">{t('Removed')}</span>
   if (status === 'active') return <span className="badge badge-success">{t('Active')}</span>
   if (status === 'invited') return <span className="badge badge-accent">{t('Invited')}</span>
+  if (status === 'pending') return <span className="badge badge-warning">{t('Pending verification')}</span>
   return <span className="badge">{t('Deactivated')}</span>
 }
 
@@ -722,9 +759,10 @@ function UsersTab({ me }: { me: Me }) {
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<'all' | AdminUser['status']>('all')
   const [adding, setAdding] = useState(false)
-  const [link, setLink] = useState<{ user: AdminUser; url: string; emailed: boolean } | null>(null)
+  const [link, setLink] = useState<{ user: AdminUser; url: string; emailed: boolean; invitation?: InvitationContent | null; verify?: boolean } | null>(null)
   const [deactivating, setDeactivating] = useState<AdminUser | null>(null)
   const [removing, setRemoving] = useState<AdminUser | null>(null)
+  const [revoking, setRevoking] = useState<AdminUser | null>(null)
   // two-factor authentication: who has it, resetting it
   const enrolled = useTwoFactorPolicy().data?.enrolled
   const [resetting, setResetting] = useState<AdminUser | null>(null)
@@ -745,6 +783,16 @@ function UsersTab({ me }: { me: Me }) {
   }
   const makeLink = async (u: AdminUser) => {
     try {
+      if (u.status === 'pending') {
+        const r = await api.post<{ url: string; emailed?: boolean }>(`/users/${u.id}/verification-link`)
+        setLink({ user: u, url: r.url, emailed: !!r.emailed, verify: true })
+        return
+      }
+      if (u.status === 'invited') {
+        const r = await api.post<{ url: string; emailed?: boolean; invitation?: InvitationContent | null }>(`/users/${u.id}/invitation/resend`, { sendEmail: false })
+        setLink({ user: u, url: r.url, emailed: !!r.emailed, invitation: r.invitation ?? null })
+        return
+      }
       const r = await api.post<{ url: string; emailed?: boolean }>(`/users/${u.id}/link`)
       setLink({ user: u, url: r.url, emailed: !!r.emailed })
     } catch (e) {
@@ -752,7 +800,7 @@ function UsersTab({ me }: { me: Me }) {
     }
   }
   const all = users.data ?? []
-  const counts = { all: all.length, active: 0, invited: 0, deactivated: 0 }
+  const counts = { all: all.length, active: 0, invited: 0, pending: 0, deactivated: 0 }
   for (const u of all) counts[u.status]++
   const needle = q.trim().toLowerCase()
   const list = all.filter((u) => (status === 'all' || u.status === status) && (!needle || `${u.name} ${u.email ?? ''} ${u.title ?? ''}`.toLowerCase().includes(needle)))
@@ -760,6 +808,7 @@ function UsersTab({ me }: { me: Me }) {
     { id: 'all', label: t('All') },
     { id: 'active', label: t('Active') },
     { id: 'invited', label: t('Invited') },
+    { id: 'pending', label: t('Pending verification') },
     { id: 'deactivated', label: t('Deactivated') },
   ]
 
@@ -841,7 +890,14 @@ function UsersTab({ me }: { me: Me }) {
                         </PopButton>
                       )}
                     </td>
-                    <td><StatusBadge status={u.status} removed={u.removed} /></td>
+                    <td>
+                      <StatusBadge status={u.status} removed={u.removed} />
+                      {!u.removed && u.status === 'pending' && <div className="faint small">{t('E-mail not verified')}</div>}
+                      {!u.removed && u.status === 'invited' && u.inviteActive && u.inviteExpiresAt && (
+                        <div className="faint small">{t('Invite expires {date}', { date: shortDate(u.inviteExpiresAt) })}</div>
+                      )}
+                      {!u.removed && u.status === 'active' && u.mustChangePassword && <div className="faint small">{t('Must change password')}</div>}
+                    </td>
                     <td className="small adm-hide-sm"><SignInBadges methods={u.signIn} /></td>
                     <td className="small adm-hide-sm" title={u.lastLoginAt ? dateTime(u.lastLoginAt) : undefined}>
                       {u.lastLoginAt ? ago(u.lastLoginAt) : <span className="faint">{u.status === 'invited' ? t('Not yet') : t('Never')}</span>}
@@ -850,9 +906,24 @@ function UsersTab({ me }: { me: Me }) {
                       {!u.removed && <PopButton className="icon-btn" label={<Ellipsis size={16} />} title={t('Actions for {name}', { name: u.name })} align="end" width={240}>
                         {(close) => (
                           <div className="choices-list">
-                            {(passwords || u.status === 'invited') && (
+                            {u.status === 'pending' && (
                               <button type="button" className="menu-item" onClick={() => { close(); makeLink(u) }}>
-                                <Link size={15} /> {u.status === 'invited' ? t('New invitation link') : t('Password-reset link')}
+                                <Link size={15} /> {t('Verification link')}
+                              </button>
+                            )}
+                            {u.status === 'invited' && (
+                              <>
+                                <button type="button" className="menu-item" onClick={() => { close(); makeLink(u) }}>
+                                  <Mail size={15} /> {t('New invitation / send from Gmail')}
+                                </button>
+                                <button type="button" className="menu-item danger" onClick={() => { close(); setRevoking(u) }}>
+                                  <Ban size={15} /> {t('Revoke invitation')}
+                                </button>
+                              </>
+                            )}
+                            {u.status === 'active' && passwords && (
+                              <button type="button" className="menu-item" onClick={() => { close(); makeLink(u) }}>
+                                <Link size={15} /> {t('Password-reset link')}
                               </button>
                             )}
                             {canResetTwoFactor(me, u, enrolled) && (
@@ -905,9 +976,41 @@ function UsersTab({ me }: { me: Me }) {
       )}
       {adding && <AddPerson onClose={() => setAdding(false)} onCreated={refresh} />}
       {link && (
-        <Modal title={link.user.status === 'invited' ? t('Invitation link') : t('Password-reset link')} onClose={() => setLink(null)} width={540} footer={<button className="btn btn-primary" onClick={() => setLink(null)}>{t('Done [[close]]')}</button>}>
-          <LinkResult name={link.user.name} url={link.url} invite={link.user.status === 'invited'} emailedTo={link.emailed ? link.user.email : null} />
+        <Modal
+          title={link.verify ? t('Verification link') : link.invitation || link.user.status === 'invited' ? t('Invitation e-mail') : t('Password-reset link')}
+          onClose={() => setLink(null)}
+          width={620}
+          footer={<button className="btn btn-primary" onClick={() => setLink(null)}>{t('Done [[close]]')}</button>}
+        >
+          <LinkResult
+            name={link.user.name}
+            url={link.url}
+            invite={!link.verify && (link.user.status === 'invited' || !!link.invitation)}
+            verify={link.verify}
+            emailedTo={link.emailed ? link.user.email : null}
+            invitation={link.invitation}
+            role={link.user.role}
+            email={link.user.email}
+          />
         </Modal>
+      )}
+      {revoking && (
+        <Confirm
+          title={t('Revoke invitation for {name}?', { name: revoking.name })}
+          body={<p>{t('The invitation link stops working immediately and the pending account is deactivated. Existing data is kept; you can add the person again later.')}</p>}
+          confirmLabel={t('Revoke invitation')}
+          danger
+          onClose={() => setRevoking(null)}
+          onConfirm={async () => {
+            try {
+              await api.del(`/users/${revoking.id}/invitation`)
+              refresh()
+              toast(t('Invitation for {name} revoked', { name: revoking.name }))
+            } catch (e) {
+              toast((e as Error).message)
+            }
+          }}
+        />
       )}
       {deactivating && (
         <Confirm
@@ -947,122 +1050,301 @@ function UsersTab({ me }: { me: Me }) {
   )
 }
 
-function LinkResult({ name, url, invite, emailedTo }: { name: string; url: string; invite: boolean; emailedTo?: string | null }) {
+
+// ---- employees & HRM ----
+
+const EMPLOYMENT_TYPES: { id: Employee['employmentType']; label: () => string }[] = [
+  { id: 'full_time', label: () => t('Full time') },
+  { id: 'part_time', label: () => t('Part time') },
+  { id: 'contract', label: () => t('Contract') },
+  { id: 'intern', label: () => t('Intern') },
+]
+const EMPLOYMENT_STATUSES: { id: Employee['employmentStatus']; label: () => string }[] = [
+  { id: 'active', label: () => t('Active') },
+  { id: 'on_leave', label: () => t('On leave') },
+  { id: 'terminated', label: () => t('Terminated') },
+]
+const employmentTypeLabel = (v: string) => EMPLOYMENT_TYPES.find((x) => x.id === v)?.label() ?? v
+const employmentStatusLabel = (v: string) => EMPLOYMENT_STATUSES.find((x) => x.id === v)?.label() ?? v
+
+function EmployeesTab() {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const me = useMe().data
+  const workspaceName = me?.workspace?.name ?? 'TaskCraft'
+  const employees = useQuery({ queryKey: ['admin', 'employees'], queryFn: () => api.get<Employee[]>('/employees') })
+  const hrm = useQuery({ queryKey: ['admin', 'hrm'], queryFn: () => api.get<HrmStatus>('/hrm/status') })
+  const [q, setQ] = useState('')
+  const [editing, setEditing] = useState<Employee | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [importErr, setImportErr] = useState('')
+  const [result, setResult] = useState<HrmImportResult | null>(null)
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['admin', 'employees'] })
+    qc.invalidateQueries({ queryKey: ['admin', 'users'] })
+    qc.invalidateQueries({ queryKey: ['people'] })
+  }
+  const runImport = async () => {
+    setImporting(true)
+    setImportErr('')
+    try {
+      const r = await api.post<HrmImportResult>('/hrm/import')
+      setResult(r)
+      refresh()
+      toast(t('HRM import finished: {created} created, {updated} updated', { created: r.created ?? 0, updated: r.updated ?? 0 }))
+    } catch (e) {
+      setImportErr((e as Error).message)
+    } finally {
+      setImporting(false)
+    }
+  }
+  const needle = q.trim().toLowerCase()
+  const list = (employees.data ?? []).filter(
+    (e) =>
+      !needle ||
+      `${e.name} ${e.email ?? ''} ${e.department ?? ''} ${e.designation ?? ''} ${e.employeeNumber ?? ''}`.toLowerCase().includes(needle),
+  )
+  const status = hrm.data
   return (
-    <div className="adm-link">
-      <p>
-        {emailedTo
-          ? invite
-            ? t('We e-mailed this invitation to {email}. You can also send {name} the link yourself: they choose a password and are signed in.', { name, email: emailedTo })
-            : t('We e-mailed this link to {email}. You can also pass it on yourself: it lets {name} choose a new password and signs them out elsewhere.', { name, email: emailedTo })
-          : invite
-            ? t('TaskCraft doesn’t send e-mail. Send this link to {name} yourself: they choose a password and are signed in.', { name })
-            : t('TaskCraft doesn’t send e-mail. Send this link to {name} yourself: it lets them choose a new password and signs them out elsewhere.', { name })}
-      </p>
-      <CopyField value={url} label={invite ? t('Invitation link') : t('Password-reset link')} />
-      <p className="faint small">{t('The link works once and expires in 7 days. Creating a new one replaces it.')}</p>
-    </div>
+    <>
+      <section className="adm-card adm-hrm" aria-labelledby="adm-hrm-title">
+        <div className="adm-card-head">
+          <h2 id="adm-hrm-title"><IdCard size={15} /> {t('Employees & HRM import')}</h2>
+          <p className="small muted">
+            {t('Employee profiles extend existing TaskCraft users without creating duplicate identities. HRM import is optional and only runs through the configured connector.')}
+          </p>
+        </div>
+        <div className="adm-card-body">
+          {hrm.isLoading && <Loading />}
+          {hrm.error && <ErrorBox error={hrm.error} />}
+          {status && (
+            <>
+              <div className="row">
+                <span className={`badge ${status.enabled ? 'badge-success' : ''}`}>
+                  {status.enabled ? t('HRM connected') : t('HRM not configured')}
+                </span>
+                <span className="faint small">{status.source}</span>
+              </div>
+              <p className="small" style={{ margin: '8px 0' }}>{status.explanation}</p>
+              <p className="faint small" style={{ marginTop: 0 }}>
+                {t('Connector contract')}: {status.contract.format}. {t('Fields')}: {status.contract.fields.join(', ')}.
+              </p>
+              {importErr && <p className="error-text" role="alert">{importErr}</p>}
+            </>
+          )}
+        </div>
+        <div className="adm-card-foot">
+          <span className="faint small adm-foot-msg">
+            {status && !status.enabled ? t('Import is hidden disabled until TASKCRAFT_HRM_URL is configured on the server.') : t('Duplicate e-mail addresses are never created. New people receive invitation links for manual sending.')}
+          </span>
+          <button type="button" className="btn btn-primary" disabled={!status?.enabled || importing} title={!status?.enabled ? t('Configure TASKCRAFT_HRM_URL on the server to enable HRM import') : undefined} onClick={runImport}>
+            <Download size={15} /> {importing ? t('Importing…') : t('Import from HRM')}
+          </button>
+        </div>
+      </section>
+      <div className="adm-toolbar">
+        <div className="adm-search">
+          <Search size={15} aria-hidden />
+          <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Find employees…')} aria-label={t('Find employees')} />
+        </div>
+        <span className="spacer" />
+      </div>
+      {employees.isLoading && <Loading />}
+      {employees.error && <ErrorBox error={employees.error} />}
+      {employees.data && list.length === 0 && <Empty icon={<IdCard size={32} />} title={t('No employees match')} />}
+      {list.length > 0 && (
+        <div className="adm-table-wrap">
+          <table className="list adm-table adm-employees">
+            <thead>
+              <tr>
+                <th>{t('Person')}</th>
+                <th className="adm-hide-sm">{t('Employee no.')}</th>
+                <th>{t('Department / designation')}</th>
+                <th className="adm-hide-sm">{t('Employment')}</th>
+                <th className="adm-hide-sm">{t('Manager')}</th>
+                <th className="adm-hide-sm">{t('Joined')}</th>
+                <th>{t('Status')}</th>
+                <th><span className="sr-only">{t('Actions')}</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((e) => (
+                <tr key={e.userId}>
+                  <td>
+                    <div className="adm-person">
+                      <Avatar name={e.name} id={e.userId} size={30} />
+                      <div className="adm-person-text">
+                        <div className="adm-person-name">{e.name} {e.role !== 'member' && <span className="badge">{roleName(e.role)}</span>}</div>
+                        <div className="faint small adm-ellipsis">{e.email}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="adm-hide-sm small">{e.employeeNumber || <span className="faint">–</span>}</td>
+                  <td className="small">
+                    {[e.designation, e.department].filter(Boolean).join(' · ') || <span className="faint">{t('No profile yet')}</span>}
+                    {e.hrmExternalId && <div className="faint small">HRM: {e.hrmExternalId}</div>}
+                  </td>
+                  <td className="adm-hide-sm small">
+                    {employmentTypeLabel(e.employmentType)}
+                    {e.canCreateCompanyMeetings && <div className="faint small">{t('Can create company meetings')}</div>}
+                  </td>
+                  <td className="adm-hide-sm small">{e.managerName || <span className="faint">–</span>}</td>
+                  <td className="adm-hide-sm small">{e.joiningDate || <span className="faint">–</span>}</td>
+                  <td>
+                    <span className={`badge ${e.employmentStatus === 'active' ? 'badge-success' : e.employmentStatus === 'on_leave' ? 'badge-warning' : ''}`}>
+                      {employmentStatusLabel(e.employmentStatus)}
+                    </span>
+                    {!e.hasProfile && <div className="faint small">{t('Account only')}</div>}
+                  </td>
+                  <td className="adm-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => setEditing(e)}>
+                      <Pencil size={13} /> {t('Edit')}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {editing && <EmployeeDialog employee={editing} people={employees.data ?? []} onClose={() => setEditing(null)} onSaved={refresh} />}
+      {result && (
+        <Modal
+          title={t('HRM import result')}
+          onClose={() => setResult(null)}
+          width={720}
+          footer={<button className="btn btn-primary" onClick={() => setResult(null)}>{t('Done [[close]]')}</button>}
+        >
+          <div className="adm-import-summary">
+            <span className="badge badge-success">{t('{count} created', { count: result.created ?? 0 })}</span>
+            <span className="badge">{t('{count} updated', { count: result.updated ?? 0 })}</span>
+            <span className="badge">{t('{count} skipped', { count: result.skipped ?? 0 })}</span>
+            <span className="badge">{t('{count} duplicates in import', { count: result.duplicates ?? 0 })}</span>
+          </div>
+          {(result.errors ?? []).length > 0 && (
+            <div className="adm-import-errors">
+              <h3 className="small">{t('Rows that could not be imported')}</h3>
+              <ul className="small">
+                {result.errors.map((er, i) => (
+                  <li key={i}>
+                    {er.row ? t('Row {row}:', { row: er.row }) : er.email || er.name || ''} {er.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {(result.invitations ?? []).length > 0 ? (
+            <div className="adm-import-invites">
+              <h3 className="small">{t('New people created: send their invitations from Gmail')}</h3>
+              <p className="small muted">{t('No invitation e-mail is sent automatically by HRM import. Open Gmail compose in a new tab for each person, or copy their link.')}</p>
+              {result.invitations.map((inv) => (
+                <div key={inv.id} className="adm-import-invite">
+                  <InvitationResult name={inv.name} email={inv.email} url={inv.url} invitation={inv.invitation} workspace={workspaceName} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="small muted">{t('No new invitations were created by this import.')}</p>
+          )}
+        </Modal>
+      )}
+    </>
   )
 }
 
-function AddPerson({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+function EmployeeDialog({ employee, people, onClose, onSaved }: { employee: Employee; people: Employee[]; onClose: () => void; onSaved: () => void }) {
   const toast = useToast()
-  const passwords = useSignInOptions().data?.passwordLogin !== false
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [role, setRole] = useState<'admin' | 'member' | 'guest'>('member')
-  const [mode, setMode] = useState<'invite' | 'password'>('invite')
-  const [password, setPassword] = useState('')
+  const [employeeNumber, setEmployeeNumber] = useState(employee.employeeNumber ?? '')
+  const [department, setDepartment] = useState(employee.department ?? '')
+  const [designation, setDesignation] = useState(employee.designation ?? '')
+  const [employmentType, setEmploymentType] = useState<Employee['employmentType']>(employee.employmentType ?? 'full_time')
+  const [managerId, setManagerId] = useState(employee.managerId ?? '')
+  const [joiningDate, setJoiningDate] = useState(employee.joiningDate ?? '')
+  const [employmentStatus, setEmploymentStatus] = useState<Employee['employmentStatus']>(employee.employmentStatus ?? 'active')
+  const [canCreateCompanyMeetings, setCanCreateCompanyMeetings] = useState(!!employee.canCreateCompanyMeetings)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [result, setResult] = useState<{ name: string; url: string; emailedTo: string | null } | null>(null)
-  const mail = !!useSetup().data?.mail
-  const submit = async (e?: FormEvent) => {
-    e?.preventDefault()
-    if (!name.trim() || !email.trim()) return setErr(t('Name and e-mail address are required.'))
-    if (mode === 'password' && password.length < 8) return setErr(t('The password must be at least 8 characters.'))
+  const managers = people.filter((p) => p.userId !== employee.userId)
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
     setBusy(true)
     setErr('')
     try {
-      const r = await api.post<{ id: string; inviteUrl?: string | null; emailed?: boolean }>('/users', { name: name.trim(), email: email.trim(), role, password: mode === 'password' ? password : undefined })
-      onCreated()
-      if (r.inviteUrl) setResult({ name: name.trim(), url: r.inviteUrl, emailedTo: r.emailed ? email.trim() : null })
-      else {
-        toast(t('{name} can sign in now', { name: name.trim() }))
-        onClose()
-      }
+      await api.put(`/employees/${employee.userId}`, {
+        employeeNumber: employeeNumber.trim() || null,
+        department: department.trim() || null,
+        designation: designation.trim() || null,
+        employmentType,
+        managerId: managerId || null,
+        joiningDate: joiningDate || null,
+        employmentStatus,
+        canCreateCompanyMeetings,
+      })
+      onSaved()
+      toast(t('Employee profile for {name} saved', { name: employee.name }))
+      onClose()
     } catch (e) {
       setErr((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
-  if (result) {
-    return (
-      <Modal title={t('{name} is invited', { name: result.name })} onClose={onClose} width={540} footer={<button className="btn btn-primary" onClick={onClose}>{t('Done [[close]]')}</button>}>
-        <LinkResult name={result.name} url={result.url} invite emailedTo={result.emailedTo} />
-      </Modal>
-    )
-  }
   return (
     <Modal
-      title={t('Add person')}
+      title={t('Employee profile: {name}', { name: employee.name })}
       onClose={onClose}
-      width={560}
+      width={600}
       footer={
         <>
           {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
-          <button className="btn" onClick={onClose}>{t('Cancel')}</button>
-          <button className="btn btn-primary" disabled={busy || !name.trim() || !email.trim()} onClick={() => submit()}>{mode === 'invite' ? t('Create invitation') : t('Create account')}</button>
+          <button className="btn" type="button" onClick={onClose}>{t('Cancel')}</button>
+          <button className="btn btn-primary" type="submit" form="employee-form" disabled={busy}>{t('Save profile')}</button>
         </>
       }
     >
-      <form onSubmit={submit}>
+      <form id="employee-form" onSubmit={save}>
         <div className="adm-grid2">
           <div className="field">
-            <label htmlFor="adm-new-name">{t('Name')}</label>
-            <input id="adm-new-name" className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+            <label htmlFor="emp-number">{t('Employee number')}</label>
+            <input id="emp-number" className="input" value={employeeNumber} onChange={(e) => setEmployeeNumber(e.target.value)} />
           </div>
           <div className="field">
-            <label htmlFor="adm-new-email">{t('E-mail address')}</label>
-            <input id="adm-new-email" type="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
+            <label htmlFor="emp-dept">{t('Department')}</label>
+            <input id="emp-dept" className="input" value={department} onChange={(e) => setDepartment(e.target.value)} />
           </div>
-        </div>
-        <div className="field">
-          <span className="field-label" id="adm-new-role">{t('Role')}</span>
-          <div className="adm-roles" role="radiogroup" aria-labelledby="adm-new-role">
-            {ROLES.map((r) => (
-              <button key={r.id} type="button" role="radio" aria-checked={role === r.id} className={`template ${role === r.id ? 'on' : ''}`} onClick={() => setRole(r.id)}>
-                <strong>{r.label()}</strong>
-                <span className="faint small">{r.desc()}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="field">
-          <span className="field-label" id="adm-new-mode">{t('Signing in')}</span>
-          <div className="seg adm-seg" role="radiogroup" aria-labelledby="adm-new-mode">
-            <button type="button" role="radio" aria-checked={mode === 'invite'} className={mode === 'invite' ? 'active' : ''} onClick={() => setMode('invite')}>{t('Invitation link')}</button>
-            {passwords && <button type="button" role="radio" aria-checked={mode === 'password'} className={mode === 'password' ? 'active' : ''} onClick={() => setMode('password')}>{t('Set a password now')}</button>}
-          </div>
-          <span className="field-hint">
-            {!passwords
-              ? t('They sign in through single sign-on; the invitation link takes them there.')
-              : mode === 'invite'
-              ? mail
-                ? t('They get an e-mail with a link to choose their own password; you see the link too.')
-                : t('You get a link to send them; they choose their own password. No e-mail is sent.')
-              : t('Tell them the password; they can change it in their profile.')}
-          </span>
-        </div>
-        {mode === 'password' && (
           <div className="field">
-            <label htmlFor="adm-new-pw">{t('Password')}</label>
-            <input id="adm-new-pw" type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} />
-            <span className="field-hint">{t('At least 8 characters.')}</span>
+            <label htmlFor="emp-designation">{t('Designation')}</label>
+            <input id="emp-designation" className="input" value={designation} onChange={(e) => setDesignation(e.target.value)} />
           </div>
-        )}
-        <button type="submit" hidden />
+          <div className="field">
+            <label htmlFor="emp-type">{t('Employment type')}</label>
+            <select id="emp-type" className="select" value={employmentType} onChange={(e) => setEmploymentType(e.target.value as Employee['employmentType'])}>
+              {EMPLOYMENT_TYPES.map((x) => <option key={x.id} value={x.id}>{x.label()}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="emp-manager">{t('Manager')}</label>
+            <select id="emp-manager" className="select" value={managerId} onChange={(e) => setManagerId(e.target.value)}>
+              <option value="">{t('None')}</option>
+              {managers.map((p) => <option key={p.userId} value={p.userId}>{p.name}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="emp-joined">{t('Joining date')}</label>
+            <input id="emp-joined" type="date" className="input" value={joiningDate} onChange={(e) => setJoiningDate(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="emp-status">{t('Employment status')}</label>
+            <select id="emp-status" className="select" value={employmentStatus} onChange={(e) => setEmploymentStatus(e.target.value as Employee['employmentStatus'])}>
+              {EMPLOYMENT_STATUSES.map((x) => <option key={x.id} value={x.id}>{x.label()}</option>)}
+            </select>
+          </div>
+        </div>
+        <label className="row small" style={{ marginTop: 4 }}>
+          <input type="checkbox" checked={canCreateCompanyMeetings} onChange={(e) => setCanCreateCompanyMeetings(e.target.checked)} />
+          {t('Can create general company meetings')}
+        </label>
+        <span className="field-hint">{t('Workspace policy must allow member company meetings too, unless this person is an admin.')}</span>
       </form>
     </Modal>
   )

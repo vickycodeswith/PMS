@@ -4,7 +4,7 @@
 //! instructions, the repository and base branch it works in, optionally another model than the
 //! server's. Assigning an issue to it, or mentioning it in a comment, queues a **run** — one at a
 //! time per agent and issue. A **runner** (the separate `taskcraft-runner` program, registered
-//! with a one-time token) claims the run, fetches the repository through TaskCraft, lets the model
+//! with a one-time token) claims the run, fetches the repository through PMS, lets the model
 //! work on it and hands the result back: changed files become a branch and a draft pull request
 //! on the Git server, linked to the issue; a question that needs no change becomes a comment.
 //!

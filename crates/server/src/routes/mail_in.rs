@@ -208,7 +208,7 @@ pub async fn put_settings(
     };
     if let Some(a) = &address {
         if *a == state.mailer.from_email() {
-            return Err(ApiError::bad("that's the address TaskCraft sends e-mail from: mail to it would go round in circles"));
+            return Err(ApiError::bad("that's the address PMS sends e-mail from: mail to it would go round in circles"));
         }
         let taken: Option<String> = sqlx::query_scalar("SELECT key FROM projects WHERE lower(settings->'mailIn'->>'address') = $1 AND id <> $2 LIMIT 1")
             .bind(a)

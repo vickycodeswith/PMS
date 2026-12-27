@@ -191,14 +191,15 @@ export default function People() {
 
   return (
     <div className="page ppl-page">
-      <div className="page-head">
+      <div className="ppl-page-head">
         <h1>{t('People & teams')}</h1>
-        <span className="spacer" />
-        <div className="ppl-search">
-          <Search size={15} aria-hidden />
-          <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === 'people' ? t('Find people…') : t('Find teams…')} aria-label={tab === 'people' ? t('Find people') : t('Find teams')} />
+        <div className="ppl-page-actions">
+          <div className="ppl-search">
+            <Search size={15} aria-hidden />
+            <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === 'people' ? t('Find people…') : t('Find teams…')} aria-label={tab === 'people' ? t('Find people') : t('Find teams')} />
+          </div>
+          {canEditTeams && <button className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={15} /> {t('New team')}</button>}
         </div>
-        {canEditTeams && <button className="btn btn-primary" onClick={() => setEditing('new')}><Plus size={15} /> {t('New team')}</button>}
       </div>
 
       <Tabs

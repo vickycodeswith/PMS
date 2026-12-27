@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CircleCheck, Inbox, Star } from 'lucide-react'
 import { api, ago, duration, type HistoryEvent, type Issue } from '../api'
-import { Avatar, BotAvatar, Empty, Loading, Lozenge, Tabs, useMe, useProjects } from '../ui'
+import { Avatar, BotAvatar, Empty, Loading, Lozenge, Tabs, useMe, useProjects, StatCard } from '../ui'
 import { PriorityIcon, ProjectIcon, TypeIcon } from '../icons'
 import { DueText } from '../components/fields'
 import { useOpenIssue } from '../components/Layout'
@@ -45,8 +45,11 @@ export default function Home() {
   const open = useOpenIssue()
   const w = work.data
   const hour = new Date().getHours()
-  const greeting = hour < 11 ? t('Good morning, {name}') : hour < 18 ? t('Hello, {name}') : t('Good evening, {name}')
   const firstName = me?.user?.name.split(' ')[0] ?? ''
+  const greeting =
+    hour < 11 ? t('Good morning, {name}', { name: firstName })
+    : hour < 18 ? t('Hello, {name}', { name: firstName })
+    : t('Good evening, {name}', { name: firstName })
   const overdue = (w?.assigned ?? []).filter((i) => i.dueDate && new Date(i.dueDate + 'T23:59:59') < new Date()).length
   const weekEnd = new Date()
   weekEnd.setDate(weekEnd.getDate() + ((7 - weekEnd.getDay()) % 7))
@@ -58,54 +61,70 @@ export default function Home() {
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>{greeting.replace('{name}', firstName)}</h1>
-      </div>
+      <header className="page-head">
+        <h1>{greeting}</h1>
+        <span className="spacer" />
+        <Link to="/projects" className="btn">{t('All projects')}</Link>
+      </header>
       {projects.data?.length === 0 && (me?.user?.role === 'owner' || me?.user?.role === 'admin') && (
-        <div className="card row" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-          <span>{t('The workspace has no projects yet.')}</span>
-          <Link to="/projects">{t('Create a project')}</Link>
-          <span className="faint">·</span>
-          <Link to="/admin/import">{t('Import a backup from another tracker')}</Link>
+        <div className="empty-state">
+          <div className="empty-state-icon">
+            <Star size={48} />
+          </div>
+          <div>
+            <h2>{t('No projects yet')}</h2>
+            <p>{t('The workspace has no projects yet. Start one from a template or import a backup.')}</p>
+          </div>
+          <div className="empty-state-actions">
+            <Link to="/projects" className="btn btn-primary">
+              {t('Create a project')}
+            </Link>
+            <span className="faint">·</span>
+            <Link to="/admin/import" className="btn btn-ghost">
+              {t('Import a backup from another tracker')}
+            </Link>
+          </div>
         </div>
       )}
-      <div className="stat-row">
-        <Stat value={w?.assigned.length} label={t('My open issues')} />
-        <Stat value={dueWeek} label={t('Due this week')} />
-        <Stat value={overdue} label={t('Overdue')} tone={overdue ? 'danger' : undefined} />
-        <Stat value={w?.doneThisWeek.length} label={t('Finished in the last 7 days')} tone="success" />
-        <Stat value={w ? duration(w.loggedThisWeek) : undefined} label={t('Time logged this week')} />
+      <div className="kpi-overview">
+        <StatCard value={w?.assigned?.length ?? 0} label={t('My open issues')} />
+        <StatCard value={dueWeek ?? 0} label={t('Due this week')} tone={dueWeek > 0 ? 'warning' : undefined} />
+        <StatCard value={overdue ?? 0} label={t('Overdue')} tone={overdue > 0 ? 'danger' : undefined} />
+        <StatCard value={w?.doneThisWeek?.length ?? 0} label={t('Finished in the last 7 days')} tone={(w?.doneThisWeek?.length ?? 0) > 0 ? 'success' : undefined} />
+        <StatCard value={w ? duration(w.loggedThisWeek) : '0m'} label={t('Time logged this week')} />
       </div>
       <MyApprovals open={open} />
-      <div className="home-grid">
+      <div className="home-content">
         <section className="panel">
-          <div style={{ padding: '6px 14px 0' }}>
-            <Tabs
-              value={tab}
-              onChange={setTab}
-              tabs={[
-                { id: 'assigned', label: t('Assigned to me') },
-                { id: 'recent', label: t('Recently viewed') },
-                { id: 'watching', label: t('Watching') },
-                { id: 'reported', label: t('Reported by me') },
-                { id: 'done', label: t('Done') },
-              ]}
-            />
-          </div>
+          <Tabs
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'assigned', label: t('Assigned to me') },
+              { id: 'recent', label: t('Recently viewed') },
+              { id: 'watching', label: t('Watching') },
+              { id: 'reported', label: t('Reported by me') },
+              { id: 'done', label: t('Done') },
+            ]}
+          />
           {work.isLoading && <Loading />}
           {w && list.length === 0 && (
             <Empty icon={tab === 'assigned' ? <CircleCheck size={32} /> : <Inbox size={32} />} title={tab === 'assigned' ? t('Nothing assigned to me') : t('Nothing here yet')}>
               {tab === 'assigned' && t('Issues assigned to you show up here, the ones in progress first.')}
             </Empty>
           )}
-          {tab === 'assigned' && inProgress.length > 0 && <div className="menu-head" style={{ padding: '8px 14px 4px' }}>{t('In progress')}</div>}
+          {tab === 'assigned' && inProgress.length > 0 && <div className="section-head"><span>{t('In progress')}</span></div>}
           {(tab === 'assigned' ? inProgress : []).map((i) => <IssueLine key={i.id} issue={i} />)}
-          {tab === 'assigned' && rest.length > 0 && inProgress.length > 0 && <div className="menu-head" style={{ padding: '12px 14px 4px' }}>{t('Up next')}</div>}
+          {tab === 'assigned' && rest.length > 0 && inProgress.length > 0 && <div className="section-head"><span>{t('Up next')}</span></div>}
           {(tab === 'assigned' ? rest : list).map((i) => <IssueLine key={i.id} issue={i} />)}
         </section>
-        <div className="col" style={{ gap: 16 }}>
-          <section className="panel">
-            <div className="panel-head"><h2><Star size={15} /> {t('Starred projects')}</h2><span className="spacer" /><Link to="/projects" className="small">{t('All projects')}</Link></div>
+        <div className="side-panel">
+          <section className="starred-section">
+            <div className="panel-head">
+              <h2><Star size={15} /> {t('Starred projects')}</h2>
+              <span className="spacer" />
+              <Link to="/projects" className="all-projects-link">{t('All projects')}</Link>
+            </div>
             <div className="panel-body">
               {starred.length === 0 && <div className="faint small" style={{ padding: '8px 14px' }}>{t('Star projects to keep them here and in the sidebar.')}</div>}
               {starred.map((p) => (
@@ -121,14 +140,14 @@ export default function Home() {
           </section>
           <section className="panel">
             <div className="panel-head"><h2>{t('Activity')}</h2></div>
-            <div className="panel-body" style={{ maxHeight: 520, overflowY: 'auto', padding: '4px 14px' }}>
+            <div className="panel-body">
               {(activity.data ?? []).slice(0, 30).map((e) => (
                 <div key={e.id} className="activity-item small">
                   {e.actor ? <Avatar name={e.actor.name} id={e.actor.id} size={22} /> : e.new?.by ? <Avatar name={e.new.by} size={22} /> : <BotAvatar size={22} />}
                   <div className="ai-body">
                     <strong>{e.actor?.name ?? e.new?.by ?? t('Automation')}</strong> {describeEvent(e)}{' '}
                     <a href={`?issue=${e.key}`} onClick={(ev) => { ev.preventDefault(); open(e.key!) }}><span className="issue-key">{e.key}</span></a>
-                    <div className="faint" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title} · {ago(e.at)}</div>
+                    <div className="faint" >{e.title} · {ago(e.at)}</div>
                   </div>
                 </div>
               ))}
@@ -136,15 +155,6 @@ export default function Home() {
           </section>
         </div>
       </div>
-    </div>
-  )
-}
-
-function Stat({ value, label, tone }: { value: number | string | undefined; label: string; tone?: 'danger' | 'success' }) {
-  return (
-    <div className="stat">
-      <div className="stat-value" style={{ color: tone === 'danger' ? 'var(--danger)' : tone === 'success' ? 'var(--success)' : undefined }}>{value ?? '–'}</div>
-      <div className="stat-label">{label}</div>
     </div>
   )
 }
