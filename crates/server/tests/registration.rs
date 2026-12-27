@@ -25,7 +25,7 @@ async fn login_all_roles() {
     assert_eq!(s, 200, "Owner login should succeed");
 
     // Test member login (created via /users)
-    let (memberClient, _) = app.user(&owner, "Test Member", "member@example.com", "member").await;
+    let (_member_client, _) = app.user(&owner, "Test Member", "member@example.com", "member").await;
     let (s2, _) = send(
         &c,
         Method::POST,
@@ -39,7 +39,7 @@ async fn login_all_roles() {
     assert_eq!(s2, 200, "Member login should succeed");
 
     // Test guest login
-    let (guestClient, _) = app.user(&owner, "Test Guest", "guest@example.com", "guest").await;
+    let (_guest_client, _) = app.user(&owner, "Test Guest", "guest@example.com", "guest").await;
     let (s3, _) = send(
         &c,
         Method::POST,
@@ -107,7 +107,7 @@ async fn admin_registration_duplicate_email() {
     )
     .await;
     // Second registration with same email should fail
-    let (s2, _) = send(
+    let (_s2, _) = send(
         &c,
         Method::POST,
         app.url("/auth/register"),

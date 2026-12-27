@@ -969,14 +969,7 @@ pub async fn set_attendance(
     if !exists {
         return Err(ApiError::NotFound("participant"));
     }
-    if target == user.id && access.participant {
-        sqlx::query("UPDATE meeting_participants SET attendance = $3 WHERE meeting_id = $1 AND user_id = $2")
-            .bind(id)
-            .bind(target)
-            .bind(&attendance)
-            .execute(&state.db)
-            .await?;
-    } else if access.can_manage {
+    if (target == user.id && access.participant) || access.can_manage {
         sqlx::query("UPDATE meeting_participants SET attendance = $3 WHERE meeting_id = $1 AND user_id = $2")
             .bind(id)
             .bind(target)
