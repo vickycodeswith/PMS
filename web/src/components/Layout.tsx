@@ -294,11 +294,11 @@ function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
         type="button"
         className="org-switcher-btn"
         onClick={() => setOpen((o) => !o)}
-        aria-label={t('Organization')}
         aria-expanded={open}
-        title={active ? active.name : 'All organizations'}
+        title={active ? `Organization: ${active.name}` : 'Organization: All organizations'}
       >
         <Building2 size={15} aria-hidden />
+        <span className="sr-only">Organization: </span>
         <span className="org-switcher-name">{active ? active.name : 'All organizations'}</span>
         <ChevronDown size={14} aria-hidden />
       </button>

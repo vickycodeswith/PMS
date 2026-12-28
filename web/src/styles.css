@@ -23,7 +23,7 @@
   /* text tokens */
   --text: #f5f5f5;
   --text-soft: #a1a1aa;
-  --text-faint: #71717a;
+  --text-faint: #94949e;
   --text-muted: var(--text-faint);
 
   /* primary green accent */
@@ -39,9 +39,11 @@
   /* semantic status tokens */
   --danger: #f87171;
   --danger-soft: #2c1517;
+  --on-danger: #1a0505;
   --success: #16a879;
   --success-soft: #0d2c22;
   --warning: #eab308;
+  --on-warning: #111111;
   --warning-text: #fde047;
   --warning-soft: #26200b;
   --info: #60a5fa;
@@ -116,7 +118,7 @@
   --border-strong: #373a40;
   --text: #f5f5f5;
   --text-soft: #a1a1aa;
-  --text-faint: #71717a;
+  --text-faint: #94949e;
   --text-muted: var(--text-faint);
   --accent: #16a879;
   --accent-hover: #119568;
@@ -128,9 +130,11 @@
   --focus-ring: color-mix(in srgb, var(--accent) 28%, transparent);
   --danger: #f87171;
   --danger-soft: #2c1517;
+  --on-danger: #1a0505;
   --success: #16a879;
   --success-soft: #0d2c22;
   --warning: #eab308;
+  --on-warning: #111111;
   --warning-text: #fde047;
   --warning-soft: #26200b;
   --info: #60a5fa;
@@ -174,7 +178,7 @@
 
   --text: #111827;
   --text-soft: #374151;
-  --text-faint: #6b7280;
+  --text-faint: #59606c;
   --text-muted: var(--text-faint);
 
   --accent: #0e855e;
@@ -188,9 +192,11 @@
 
   --danger: #dc2626;
   --danger-soft: #fef2f2;
+  --on-danger: #ffffff;
   --success: #0e855e;
   --success-soft: #e6f7f1;
   --warning: #b45309;
+  --on-warning: #ffffff;
   --warning-text: #854d0e;
   --warning-soft: #fffbeb;
   --info: #1d4ed8;
@@ -220,7 +226,7 @@
   --border: #6e6e6e; --border-strong: #3a3a3a; --text: #000; --text-soft: #1c1c1c; --text-faint: #2e2e2e; --text-muted: #2e2e2e;
   --accent: #0b5d42; --accent-hover: #000000; --accent-soft: #d9f2e9; --accent-text: #0b5d42; --on-accent: #ffffff;
   --primary: var(--accent); --primary-soft: var(--accent-soft);
-  --danger: #9b000a; --danger-soft: #ffd9dc; --success: #0a5a1c; --success-soft: #d6f5dd; --warning: #6e3c00; --warning-text: #6e3c00; --warning-soft: #ffebc7;
+  --danger: #9b000a; --danger-soft: #ffd9dc; --on-danger: #ffffff; --success: #0a5a1c; --success-soft: #d6f5dd; --warning: #6e3c00; --warning-text: #6e3c00; --warning-soft: #ffebc7; --on-warning: #ffffff;
   --info: #084a5e; --info-soft: #d6f0f7;
   --cat-todo: #2e2e2e; --cat-todo-bg: #e6e6e6; --cat-progress: #0b3a8a; --cat-progress-bg: #dde7ff; --cat-done: #0a5a1c; --cat-done-bg: #dcf3e2;
   --shadow-sm: 0 0 0 1px #3a3a3a; --shadow: 0 0 0 1px #3a3a3a; --shadow-card: 0 0 0 1px #3a3a3a;
@@ -252,7 +258,7 @@ code, pre { font-family: var(--mono); }
 .btn-ghost { border-color: transparent; background: transparent; }
 .btn-ghost:hover { background: var(--bg-hover); }
 .btn-danger { color: var(--danger); }
-.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn-danger-solid { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 .btn-sm { height: 28px; padding: 0 10px; font-size: 13px; gap: 5px; }
 .btn.active, .btn[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: var(--radius-sm); border: 0; background: transparent; cursor: pointer; color: var(--text-soft); flex: none; transition: background var(--transition-fast), color var(--transition-fast); }
@@ -428,6 +434,7 @@ table.list tr:hover td { background: var(--bg-soft); }
 .nav-item.active { background: var(--bg-active); color: var(--accent-text); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
 .nav-item.active > svg { opacity: 1; color: var(--accent-text); }
 .nav-item .nav-count { margin-inline-start: auto; font-size: 11.5px; color: var(--text-faint); font-weight: 600; font-variant-numeric: tabular-nums; }
+.nav-item.active .nav-count { color: var(--accent-text); }
 .nav-item .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .sidebar-section { margin-top: 18px; padding: 0 10px 6px; font-size: 11px; font-weight: 700; color: var(--text-faint); text-transform: uppercase; letter-spacing: .06em; display: flex; align-items: center; }
 .project-switch { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius); margin-bottom: 6px; }
@@ -442,7 +449,7 @@ table.list tr:hover td { background: var(--bg-soft); }
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .mobile-only { display: none; }
 .notif-dot::before { content: attr(data-count); }
-.notif-dot { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--bg); }
+.notif-dot { position: absolute; top: 6px; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--danger); color: var(--on-danger); font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--bg); }
 
 /* ---------- issue cards (board) ---------- */
 .issue-card { background: var(--bg); border-radius: 8px; box-shadow: var(--shadow-card); padding: 9px 10px 8px; cursor: pointer; display: flex; flex-direction: column; gap: 7px; position: relative; text-align: start; border: 0; width: 100%; color: inherit; }
@@ -832,14 +839,16 @@ body.print-view .issue-side { border: 0; background: none; padding: 0 28px; }
     --border-strong: #d1d5db;
     --text: #111827;
     --text-soft: #374151;
-    --text-faint: #6b7280;
+    --text-faint: #59606c;
     --accent: #0e855e;
     --accent-soft: #e6f7f1;
     --accent-text: #0a6c4c;
     --on-accent: #ffffff;
     --danger: #dc2626;
+    --on-danger: #ffffff;
     --success: #0e855e;
     --warning: #b45309;
+    --on-warning: #ffffff;
     --warning-text: #854d0e;
     --p-urgent: #dc2626;
     --p-high: #d97706;

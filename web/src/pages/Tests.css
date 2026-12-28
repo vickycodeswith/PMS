@@ -44,9 +44,9 @@
 .tm-pane-body { padding: 6px 16px 16px; }
 .tm-step-result { gap: 8px; align-items: center; }
 .tm-results button { min-height: 28px; }
-.tm-results .tm-r-passed.active { background: var(--success); color: #fff; }
-.tm-results .tm-r-failed.active { background: var(--danger); color: #fff; }
-.tm-results .tm-r-blocked.active { background: var(--warning); color: #111; }
+.tm-results .tm-r-passed.active { background: var(--success); border-color: var(--success); color: var(--on-accent); }
+.tm-results .tm-r-failed.active { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+.tm-results .tm-r-blocked.active { background: var(--warning); border-color: var(--warning); color: var(--on-warning); }
 .tm-file { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px 4px 0; }
 .tm-attach { cursor: pointer; }
 @media (max-width: 800px) {
