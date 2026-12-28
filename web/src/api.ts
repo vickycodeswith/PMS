@@ -170,19 +170,30 @@ export interface MeetingTimeFields {
   endAt: string
 }
 
+export interface MeetingOrganizationRef {
+  id: string
+  name: string
+}
+
 export interface MeetingSummary extends MeetingTimeFields {
   id: string
   meetingType: MeetingType
   title: string
   description: string | null
   location: string | null
+  roomNumber?: string | null
   status: MeetingStatus
+  momSavedAt?: string | null
+  recordingUrl?: string | null
   organizerId: string | null
   organizer: Named | null
+  organization?: MeetingOrganizationRef | null
   project: MeetingProjectRef | null
   participantCount: number
   actionCount: number
   actionDone: number
+  discussionCount?: number
+  contributionCount?: number
   canManage: boolean
   createdAt: string
   updatedAt: string
@@ -195,6 +206,67 @@ export interface MeetingParticipant {
   role: string
   attendance: MeetingAttendance
   addedAt: string
+  addedAfterMeeting?: boolean
+  addedBy?: Named | null
+  department?: string | null
+  designation?: string | null
+  employeeNumber?: string | null
+}
+
+export interface MeetingDiscussionMember {
+  userId: string
+  name: string
+  department?: string | null
+  designation?: string | null
+  addedBy?: string | null
+  addedAt?: string
+}
+
+export interface MeetingContribution {
+  id: string
+  discussionId: string | null
+  content: string
+  author: { id: string; name: string; department?: string | null }
+  createdAt: string
+  updatedAt: string
+  canEdit: boolean
+}
+
+export interface MeetingAvailabilityEmployee {
+  id: string
+  userId: string
+  name: string
+  email: string | null
+  role: string
+  employeeNumber: string | null
+  department: string | null
+  designation: string | null
+  employmentStatus: string
+  hasEmployeeProfile: boolean
+  hrmSynced: boolean
+  available: boolean
+  reason: string | null
+  conflictMeeting: {
+    id: string
+    title: string
+    date: string
+    startTime: string
+    endTime: string
+    roomNumber: string | null
+  } | null
+}
+
+export interface MeetingAvailabilityResponse {
+  timeZone: string
+  employees: MeetingAvailabilityEmployee[]
+  bookedRooms: {
+    roomNumber: string
+    meetingId: string
+    title: string
+    date: string
+    startTime: string
+    endTime: string
+  }[]
 }
 
 export interface MeetingAttachment {
@@ -247,12 +319,15 @@ export interface MeetingDiscussion {
   discussionAt: string
   responsibleId: string | null
   responsible: Named | null
+  memberIds?: string[]
+  members?: MeetingDiscussionMember[]
   createdBy: Named | null
   createdAt: string
   updatedAt: string
   attachments: MeetingAttachment[]
   decisions: MeetingDecision[]
   actionItems: MeetingActionItem[]
+  contributions?: MeetingContribution[]
 }
 
 export interface MeetingEvent {
@@ -268,6 +343,9 @@ export interface MeetingPermissions {
   canEdit: boolean
   canManageParticipants: boolean
   canManageMinutes: boolean
+  canSaveMom?: boolean
+  canTagMembers?: boolean
+  canContribute?: boolean
   canDelete: boolean
   canUpdateOwnAttendance: boolean
   isParticipant: boolean
@@ -279,10 +357,16 @@ export interface MeetingDetail extends MeetingTimeFields {
   title: string
   description: string | null
   location: string | null
+  roomNumber?: string | null
+  momNotes?: string | null
+  recordingUrl?: string | null
+  momSavedAt?: string | null
+  momSavedBy?: Named | null
   status: MeetingStatus
   timeZone: string
   organizerId: string | null
   organizer: Named | null
+  organization?: MeetingOrganizationRef | null
   project: MeetingProjectRef | null
   createdBy: string | null
   createdAt: string
@@ -292,6 +376,7 @@ export interface MeetingDetail extends MeetingTimeFields {
   decisions: MeetingDecision[]
   actionItems: MeetingActionItem[]
   attachments: MeetingAttachment[]
+  contributions?: MeetingContribution[]
   events: MeetingEvent[]
   permissions: MeetingPermissions
 }
@@ -677,8 +762,31 @@ export interface HistoryEvent {
 export interface Notification {
   id: string
   actor: Named | null
-  kind: 'assigned' | 'mentioned' | 'commented' | 'status' | string
-  data: { key: string; title: string; from?: string; to?: string; excerpt?: string; commentId?: string; message?: string; goal?: string; by?: string; hours?: number; stopped?: boolean; for?: string; until?: string; step?: string; result?: string }
+  kind: 'assigned' | 'mentioned' | 'commented' | 'status' | 'meeting_invited' | 'meeting_updated' | 'meeting_tagged' | 'mom_contribution' | string
+  data: {
+    key?: string
+    title: string
+    from?: string
+    to?: string
+    excerpt?: string
+    commentId?: string
+    message?: string
+    goal?: string
+    by?: string
+    hours?: number
+    stopped?: boolean
+    for?: string
+    until?: string
+    step?: string
+    result?: string
+    meetingId?: string
+    date?: string
+    startTime?: string
+    endTime?: string
+    roomNumber?: string | null
+    organization?: string | null
+    url?: string
+  }
   createdAt: string
   read: boolean
 }

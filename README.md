@@ -852,9 +852,22 @@ shows the last request and the last error per token.
 
 ### E-mail
 
-With `TASKCRAFT_SMTP_URL` set, e-mails go through an outbox in Postgres that every replica's worker
-sends from (retried with backoff for about two hours; *Administration → Overview* shows the state
-and sends a test e-mail). Each person picks under *Profile & settings → Notifications* how
+E-mails go through an outbox in Postgres that every replica's worker sends from (retried with
+backoff for about two hours; *Administration → Overview* shows the state and sends a test e-mail).
+Configure **either** outgoing transport along with `TASKCRAFT_MAIL_FROM` (e.g.
+`PMS <noreply@your-verified-domain.com>`):
+
+- **Resend HTTP API** (recommended on platforms such as Render Free that block outbound SMTP ports):
+  set `TASKCRAFT_RESEND_API_KEY` to your Resend API key (`re_…`). PMS sends messages over HTTPS to
+  `https://api.resend.com/emails`. When both `TASKCRAFT_RESEND_API_KEY` and `TASKCRAFT_SMTP_URL` are
+  set, Resend takes precedence.
+- **SMTP:** set `TASKCRAFT_SMTP_URL` (e.g. `smtps://user:pass@mail.example.com:465` or
+  `smtp://user:pass@mail.example.com:587?tls=required`).
+
+To disable public self-registration so only administrators can create accounts (sending invitation
+links by e-mail), set `TASKCRAFT_ALLOW_REGISTRATION=false`.
+
+Each person picks under *Profile & settings → Notifications* how
 notifications reach them by e-mail: a **daily digest** (the default; 08:00 in their time zone,
 grouped by issue), **immediately** (a burst of changes within about two minutes becomes one e-mail;
 nothing is sent for what they've read or while they're using the app) or **off**. Notification

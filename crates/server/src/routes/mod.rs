@@ -109,7 +109,12 @@ pub fn api() -> Router<AppState> {
         .route("/hrm/import", post(employees::hrm_import))
         // meeting minutes
         .route("/meetings", get(meetings::list).post(meetings::create))
+        .route("/meetings/availability", get(meetings::availability))
         .route("/meetings/{id}", get(meetings::get).patch(meetings::update).delete(meetings::delete))
+        .route("/meetings/{id}/mom", put(meetings::save_mom))
+        .route("/meetings/{id}/mom/members", post(meetings::tag_mom_members))
+        .route("/meetings/{id}/contributions", post(meetings::create_contribution))
+        .route("/meetings/{id}/contributions/{contribution_id}", patch(meetings::update_contribution).delete(meetings::delete_contribution))
         .route("/meetings/{id}/participants", put(meetings::set_participants))
         .route("/meetings/{id}/participants/{user_id}", patch(meetings::set_attendance))
         .route("/meetings/{id}/discussions", post(meetings::create_discussion))

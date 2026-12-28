@@ -25,21 +25,26 @@ use crate::app::{AppState, audit, new_id};
 use crate::auth::{CurrentUser, User};
 use crate::error::{ApiError, ApiResult};
 
-const MEETING_COLS: &str =
-    "id, project_id, meeting_type, title, description, location, start_at, end_at, organizer_id, status, created_by, created_at, updated_at";
+const MEETING_COLS: &str = "id, project_id, organization_id, meeting_type, title, description, location, room_number, start_at, end_at, organizer_id, status, mom_notes, recording_url, mom_saved_at, mom_saved_by, created_by, created_at, updated_at";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct MeetingRow {
     id: Uuid,
     project_id: Option<Uuid>,
+    organization_id: Option<Uuid>,
     meeting_type: String,
     title: String,
     description: Option<String>,
     location: Option<String>,
+    room_number: Option<String>,
     start_at: DateTime<Utc>,
     end_at: DateTime<Utc>,
     organizer_id: Option<Uuid>,
     status: String,
+    mom_notes: Option<String>,
+    recording_url: Option<String>,
+    mom_saved_at: Option<DateTime<Utc>>,
+    mom_saved_by: Option<Uuid>,
     created_by: Option<Uuid>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -257,6 +262,195 @@ async fn validate_user(state: &AppState, workspace: Uuid, id: Uuid) -> ApiResult
     validate_user_ids(state, workspace, &[id]).await
 }
 
+fn validate_recording_url(v: Option<&Value>) -> ApiResult<Option<String>> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > 1000 {
+                return Err(ApiError::bad("recordingUrl is 1000 characters at most"));
+            }
+            let parsed = reqwest::Url::parse(trimmed).map_err(|_| ApiError::bad("recordingUrl must be a valid http:// or https:// URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
+                return Err(ApiError::bad("recordingUrl must be a valid http:// or https:// URL"));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(ApiError::bad("recordingUrl must be a URL")),
+    }
+}
+
+async fn validate_organization(state: &AppState, workspace: Uuid, org_id: Uuid, require_active: bool) -> ApiResult<()> {
+    let row: Option<(bool,)> = sqlx::query_as("SELECT archived_at IS NOT NULL FROM organizations WHERE id = $1 AND workspace_id = $2")
+        .bind(org_id)
+        .bind(workspace)
+        .fetch_optional(&state.db)
+        .await?;
+    match row {
+        None => Err(ApiError::bad("the selected organization doesn't exist in this workspace")),
+        Some((true,)) if require_active => Err(ApiError::bad("the selected organization is archived")),
+        Some(_) => Ok(()),
+    }
+}
+
+async fn lock_meeting_schedule(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, workspace: Uuid) -> ApiResult<()> {
+    let key = (workspace.as_u128() ^ (workspace.as_u128() >> 64)) as i64;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(key).execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn check_room_conflict(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace: Uuid,
+    tz: Tz,
+    room: Option<&str>,
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+    exclude: Option<Uuid>,
+) -> ApiResult<()> {
+    let Some(room) = room.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(()) };
+    let conflict: Option<(String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT title, start_at, end_at FROM meetings
+          WHERE workspace_id = $1 AND status <> 'cancelled' AND lower(COALESCE(room_number, '')) = lower($2)
+            AND ($3::uuid IS NULL OR id <> $3)
+            AND start_at < $5 AND end_at > $4
+          ORDER BY start_at LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(room)
+    .bind(exclude)
+    .bind(start_at)
+    .bind(end_at)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((title, s, e)) = conflict {
+        let sl = s.with_timezone(&tz);
+        let el = e.with_timezone(&tz);
+        return Err(ApiError::Conflict(format!(
+            "Room {room} is already booked for \"{title}\" ({}–{} on {})",
+            sl.format("%H:%M"),
+            el.format("%H:%M"),
+            sl.format("%Y-%m-%d")
+        )));
+    }
+    Ok(())
+}
+
+async fn check_participant_conflicts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace: Uuid,
+    tz: Tz,
+    user_ids: &[Uuid],
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+    exclude: Option<Uuid>,
+) -> ApiResult<()> {
+    if user_ids.is_empty() {
+        return Ok(());
+    }
+    let conflict: Option<(String, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT u.name, m.title, m.start_at, m.end_at
+           FROM meeting_participants mp
+           JOIN meetings m ON m.id = mp.meeting_id
+           JOIN users u ON u.id = mp.user_id
+          WHERE m.workspace_id = $1 AND m.status <> 'cancelled'
+            AND mp.user_id = ANY($2)
+            AND mp.added_after_meeting = false
+            AND ($3::uuid IS NULL OR m.id <> $3)
+            AND m.start_at < $5 AND m.end_at > $4
+          ORDER BY lower(u.name), m.start_at LIMIT 1",
+    )
+    .bind(workspace)
+    .bind(user_ids)
+    .bind(exclude)
+    .bind(start_at)
+    .bind(end_at)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((name, title, s, e)) = conflict {
+        let sl = s.with_timezone(&tz);
+        let el = e.with_timezone(&tz);
+        return Err(ApiError::Conflict(format!(
+            "{name} is already in \"{title}\" ({}–{} on {})",
+            sl.format("%H:%M"),
+            el.format("%H:%M"),
+            sl.format("%Y-%m-%d")
+        )));
+    }
+    Ok(())
+}
+
+async fn notify_meeting_users(state: &AppState, workspace: Uuid, actor: Uuid, recipients: impl IntoIterator<Item = Uuid>, kind: &str, data: Value) {
+    let mut seen = HashSet::new();
+    for uid in recipients {
+        if uid == actor || !seen.insert(uid) {
+            continue;
+        }
+        let muted: bool = sqlx::query_scalar("SELECT COALESCE((preferences->'muted') ? $2, false) FROM users WHERE id = $1 AND workspace_id = $3")
+            .bind(uid)
+            .bind(kind)
+            .bind(workspace)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        if muted {
+            continue;
+        }
+        let ok = sqlx::query("INSERT INTO notifications (id, user_id, issue_id, actor_id, kind, data, emailed_at) VALUES ($1, $2, NULL, $3, $4, $5, now())")
+            .bind(new_id())
+            .bind(uid)
+            .bind(actor)
+            .bind(kind)
+            .bind(&data)
+            .execute(&state.db)
+            .await
+            .is_ok();
+        if ok {
+            let mut e = crate::events::Event::new(workspace, "notification");
+            e.user_id = Some(uid);
+            crate::events::publish(state, e).await;
+        }
+    }
+}
+
+async fn meeting_notification_payload(
+    state: &AppState,
+    tz: Tz,
+    id: Uuid,
+    title: &str,
+    start_at: DateTime<Utc>,
+    end_at: DateTime<Utc>,
+    room_number: Option<&str>,
+    org_id: Option<Uuid>,
+    extra: Option<&str>,
+) -> Value {
+    let org_name: Option<String> = match org_id {
+        Some(oid) => sqlx::query_scalar("SELECT name FROM organizations WHERE id = $1").bind(oid).fetch_optional(&state.db).await.ok().flatten(),
+        None => None,
+    };
+    let s = start_at.with_timezone(&tz);
+    let e = end_at.with_timezone(&tz);
+    let mut d = json!({
+        "meetingId": id,
+        "title": title,
+        "date": s.format("%Y-%m-%d").to_string(),
+        "startTime": s.format("%H:%M").to_string(),
+        "endTime": e.format("%H:%M").to_string(),
+        "roomNumber": room_number,
+        "organization": org_name,
+        "url": format!("/meetings/{id}"),
+    });
+    if let Some(msg) = extra {
+        d["message"] = json!(msg);
+    }
+    d
+}
+
 pub(crate) async fn record_event(state: &AppState, meeting: Uuid, actor: Option<Uuid>, action: &str, data: Value) {
     let _ = sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
         .bind(new_id())
@@ -398,11 +592,171 @@ async fn check_project_create(user: &User, policy: MeetingPolicy) -> ApiResult<(
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct AvailabilityQuery {
+    date: Option<String>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    end_date: Option<String>,
+    exclude_meeting_id: Option<String>,
+}
+
+/// `GET /meetings/availability` — lists active workspace employees (enriched from HR/employees)
+/// with their availability status and room bookings for the requested meeting slot.
+pub async fn availability(State(state): State<AppState>, CurrentUser(user): CurrentUser, Query(q): Query<AvailabilityQuery>) -> ApiResult<Json<Value>> {
+    let tz = workspace_tz(&state, user.workspace_id).await;
+    let date = parse_date_value(q.date.as_ref().map(|s| Value::String(s.clone())).as_ref(), "date")?;
+    let start_time = parse_clock_value(q.start_time.as_ref().map(|s| Value::String(s.clone())).as_ref(), "startTime")?;
+    let end_time = parse_clock_value(q.end_time.as_ref().map(|s| Value::String(s.clone())).as_ref(), "endTime")?;
+    let exclude = match q.exclude_meeting_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.parse::<Uuid>().map_err(|_| ApiError::bad("excludeMeetingId must be an id"))?),
+        None => None,
+    };
+    let window = match (date, start_time, end_time) {
+        (Some(d), Some(st), Some(et)) => {
+            let end_date = match parse_date_value(q.end_date.as_ref().map(|s| Value::String(s.clone())).as_ref(), "endDate")? {
+                Some(ed) => ed,
+                None if et < st => d.checked_add_days(Days::new(1)).ok_or_else(|| ApiError::bad("the meeting date is too far in the future"))?,
+                None => d,
+            };
+            if end_date < d {
+                return Err(ApiError::bad("the meeting can't end before the day it starts"));
+            }
+            let s = local_to_utc(tz, d, st, "start")?;
+            let e = local_to_utc(tz, end_date, et, "end")?;
+            validate_duration(s, e)?;
+            Some((s, e))
+        }
+        _ => None,
+    };
+
+    #[derive(sqlx::FromRow)]
+    struct EmpRow {
+        id: Uuid,
+        name: String,
+        email: Option<String>,
+        role: String,
+        employee_number: Option<String>,
+        department: Option<String>,
+        designation: Option<String>,
+        employment_status: Option<String>,
+        has_profile: bool,
+        hrm_external_id: Option<String>,
+    }
+    let people: Vec<EmpRow> = sqlx::query_as(
+        "SELECT u.id, u.name, u.email, u.role,
+                e.employee_number, e.department, e.designation, e.status AS employment_status,
+                (e.id IS NOT NULL) AS has_profile, e.hrm_external_id
+           FROM users u
+           LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
+          WHERE u.workspace_id = $1 AND u.status = 'active' AND NOT (u.preferences ? 'removed')
+          ORDER BY lower(u.name)",
+    )
+    .bind(user.workspace_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut conflicts: std::collections::HashMap<Uuid, (Uuid, String, DateTime<Utc>, DateTime<Utc>, Option<String>)> = std::collections::HashMap::new();
+    let mut booked_rooms: Vec<Value> = Vec::new();
+    if let Some((start_at, end_at)) = window {
+        let rows: Vec<(Uuid, Uuid, String, DateTime<Utc>, DateTime<Utc>, Option<String>)> = sqlx::query_as(
+            "SELECT mp.user_id, m.id, m.title, m.start_at, m.end_at, m.room_number
+               FROM meeting_participants mp
+               JOIN meetings m ON m.id = mp.meeting_id
+              WHERE m.workspace_id = $1 AND m.status <> 'cancelled' AND mp.added_after_meeting = false
+                AND ($2::uuid IS NULL OR m.id <> $2)
+                AND m.start_at < $4 AND m.end_at > $3
+              ORDER BY m.start_at",
+        )
+        .bind(user.workspace_id)
+        .bind(exclude)
+        .bind(start_at)
+        .bind(end_at)
+        .fetch_all(&state.db)
+        .await?;
+        for (uid, mid, title, s, e, room) in rows {
+            conflicts.entry(uid).or_insert((mid, title, s, e, room));
+        }
+
+        let rooms: Vec<(String, Uuid, String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT room_number, id, title, start_at, end_at FROM meetings
+              WHERE workspace_id = $1 AND status <> 'cancelled' AND room_number IS NOT NULL AND btrim(room_number) <> ''
+                AND ($2::uuid IS NULL OR id <> $2)
+                AND start_at < $4 AND end_at > $3
+              ORDER BY lower(room_number), start_at",
+        )
+        .bind(user.workspace_id)
+        .bind(exclude)
+        .bind(start_at)
+        .bind(end_at)
+        .fetch_all(&state.db)
+        .await?;
+        booked_rooms = rooms
+            .into_iter()
+            .map(|(rn, mid, title, s, e)| {
+                let sl = s.with_timezone(&tz);
+                let el = e.with_timezone(&tz);
+                json!({
+                    "roomNumber": rn,
+                    "meetingId": mid,
+                    "title": title,
+                    "date": sl.format("%Y-%m-%d").to_string(),
+                    "startTime": sl.format("%H:%M").to_string(),
+                    "endTime": el.format("%H:%M").to_string(),
+                })
+            })
+            .collect();
+    }
+
+    let hide_email = user.is_guest();
+    let employees: Vec<Value> = people
+        .into_iter()
+        .map(|p| {
+            let emp_status = p.employment_status.as_deref().unwrap_or("active");
+            let conflict = conflicts.get(&p.id);
+            let (available, reason, conflict_json) = if emp_status == "terminated" {
+                (false, Some("Terminated (HRM)".to_string()), Value::Null)
+            } else if emp_status == "on_leave" {
+                (false, Some("On leave (HRM)".to_string()), Value::Null)
+            } else if let Some((mid, title, s, e, room)) = conflict {
+                let sl = s.with_timezone(&tz);
+                let el = e.with_timezone(&tz);
+                let r = format!("Busy: \"{title}\" ({}–{})", sl.format("%H:%M"), el.format("%H:%M"));
+                (
+                    false,
+                    Some(r),
+                    json!({
+                        "id": mid, "title": title, "date": sl.format("%Y-%m-%d").to_string(),
+                        "startTime": sl.format("%H:%M").to_string(), "endTime": el.format("%H:%M").to_string(),
+                        "roomNumber": room,
+                    }),
+                )
+            } else {
+                (true, None, Value::Null)
+            };
+            json!({
+                "id": p.id, "userId": p.id, "name": p.name, "email": if hide_email { None } else { p.email },
+                "role": p.role, "employeeNumber": p.employee_number, "department": p.department,
+                "designation": p.designation, "employmentStatus": emp_status,
+                "hasEmployeeProfile": p.has_profile, "hrmSynced": p.hrm_external_id.is_some(),
+                "available": available, "reason": reason, "conflictMeeting": conflict_json,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "timeZone": tz.name(), "employees": employees, "bookedRooms": booked_rooms })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ListQuery {
     view: Option<String>,
     search: Option<String>,
     project: Option<String>,
+    organization: Option<String>,
     participant: Option<String>,
+    room: Option<String>,
+    has_mom: Option<String>,
+    sort: Option<String>,
     from: Option<String>,
     to: Option<String>,
     status: Option<String>,
@@ -463,21 +817,42 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
         Some(s) => Some(s.parse::<Uuid>().map_err(|_| ApiError::bad("participant must be a person's id"))?),
         None => None,
     };
+    let org_id = match q.organization.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(s.parse::<Uuid>().map_err(|_| ApiError::bad("organization must be an id"))?),
+        None => None,
+    };
+    let room_filter = q.room.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let has_mom: Option<bool> = match q.has_mom.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some("true" | "1" | "yes") => Some(true),
+        Some("false" | "0" | "no") => Some(false),
+        Some(_) => return Err(ApiError::bad("hasMom must be true or false")),
+        None => None,
+    };
+    let oldest_first = match q.sort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("latest" | "desc" | "newest") => false,
+        Some("oldest" | "asc") => true,
+        Some(_) => return Err(ApiError::bad("sort must be latest or oldest")),
+    };
     let search = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
 
     #[derive(sqlx::FromRow)]
     struct ListRow {
         id: Uuid,
         project_id: Option<Uuid>,
+        organization_id: Option<Uuid>,
+        organization_name: Option<String>,
         meeting_type: String,
         title: String,
         description: Option<String>,
         location: Option<String>,
+        room_number: Option<String>,
         start_at: DateTime<Utc>,
         end_at: DateTime<Utc>,
         organizer_id: Option<Uuid>,
         organizer_name: Option<String>,
         status: String,
+        mom_saved_at: Option<DateTime<Utc>>,
+        recording_url: Option<String>,
         created_by: Option<Uuid>,
         created_at: DateTime<Utc>,
         updated_at: DateTime<Utc>,
@@ -486,16 +861,22 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
         participant_count: i64,
         action_count: i64,
         action_done: i64,
+        discussion_count: i64,
+        contribution_count: i64,
     }
-    let rows: Vec<ListRow> = sqlx::query_as(
-        "SELECT m.id, m.project_id, m.meeting_type, m.title, m.description, m.location, m.start_at, m.end_at,
-                m.organizer_id, o.name AS organizer_name, m.status, m.created_by, m.created_at, m.updated_at,
-                p.key AS project_key, p.name AS project_name,
+    let order = if oldest_first { "m.start_at ASC, m.created_at ASC" } else { "m.start_at DESC, m.created_at DESC" };
+    let sql = format!(
+        "SELECT m.id, m.project_id, m.organization_id, org.name AS organization_name, m.meeting_type, m.title, m.description, m.location, m.room_number,
+                m.start_at, m.end_at, m.organizer_id, o.name AS organizer_name, m.status, m.mom_saved_at, m.recording_url,
+                m.created_by, m.created_at, m.updated_at, p.key AS project_key, p.name AS project_name,
                 (SELECT count(*) FROM meeting_participants mp WHERE mp.meeting_id = m.id) AS participant_count,
                 (SELECT count(*) FROM meeting_action_items ai WHERE ai.meeting_id = m.id) AS action_count,
-                (SELECT count(*) FROM meeting_action_items ai WHERE ai.meeting_id = m.id AND ai.status = 'completed') AS action_done
+                (SELECT count(*) FROM meeting_action_items ai WHERE ai.meeting_id = m.id AND ai.status = 'completed') AS action_done,
+                (SELECT count(*) FROM meeting_discussions md WHERE md.meeting_id = m.id) AS discussion_count,
+                (SELECT count(*) FROM meeting_contributions mc WHERE mc.meeting_id = m.id) AS contribution_count
            FROM meetings m
            LEFT JOIN projects p ON p.id = m.project_id
+           LEFT JOIN organizations org ON org.id = m.organization_id
            LEFT JOIN users o ON o.id = m.organizer_id
           WHERE m.workspace_id = $1
             AND (
@@ -503,7 +884,6 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
                 OR ($3::boolean AND (
                     EXISTS (SELECT 1 FROM tc_project_roles($4) r WHERE r.project_id = m.project_id AND r.rank >= 1)
                     OR EXISTS (SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = m.id AND mp.user_id = $4)
-                    OR (m.meeting_type = 'company' AND EXISTS (SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = m.id AND mp.user_id = $4))
                 ))
                 OR (NOT $3::boolean AND (
                     m.meeting_type = 'company'
@@ -517,8 +897,11 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
             AND ($7::timestamptz IS NULL OR m.start_at < $7)
             AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM meeting_participants mp WHERE mp.meeting_id = m.id AND mp.user_id = $8))
             AND ($9::uuid IS NULL OR m.project_id = $9)
-            AND ($10::text IS NULL OR strpos(lower(m.title), $10) > 0 OR strpos(lower(COALESCE(m.description, '')), $10) > 0 OR strpos(lower(COALESCE(m.location, '')), $10) > 0)
+            AND ($10::text IS NULL OR strpos(lower(m.title), $10) > 0 OR strpos(lower(COALESCE(m.description, '')), $10) > 0 OR strpos(lower(COALESCE(m.location, '')), $10) > 0 OR strpos(lower(COALESCE(m.room_number, '')), $10) > 0 OR strpos(lower(COALESCE(org.name, '')), $10) > 0)
             AND ($11::text IS NULL OR m.status = $11)
+            AND ($13::uuid IS NULL OR m.organization_id = $13)
+            AND ($14::text IS NULL OR strpos(lower(COALESCE(m.room_number, '')), $14) > 0)
+            AND ($15::boolean IS NULL OR (($15::boolean) = (m.mom_saved_at IS NOT NULL OR EXISTS (SELECT 1 FROM meeting_discussions md WHERE md.meeting_id = m.id))))
             AND (CASE $12::text
                     WHEN 'project' THEN m.meeting_type = 'project'
                     WHEN 'company' THEN m.meeting_type = 'company'
@@ -527,23 +910,27 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
                     WHEN 'cancelled' THEN m.status = 'cancelled'
                     ELSE true
                  END)
-          ORDER BY m.start_at DESC
-          LIMIT 500",
-    )
-    .bind(user.workspace_id)
-    .bind(user.is_admin())
-    .bind(user.is_guest())
-    .bind(user.id)
-    .bind(meeting_type)
-    .bind(from_ts)
-    .bind(to_ts)
-    .bind(participant_id)
-    .bind(project_id)
-    .bind(search)
-    .bind(status)
-    .bind(view)
-    .fetch_all(&state.db)
-    .await?;
+          ORDER BY {order}
+          LIMIT 500"
+    );
+    let rows: Vec<ListRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user.workspace_id)
+        .bind(user.is_admin())
+        .bind(user.is_guest())
+        .bind(user.id)
+        .bind(meeting_type)
+        .bind(from_ts)
+        .bind(to_ts)
+        .bind(participant_id)
+        .bind(project_id)
+        .bind(search)
+        .bind(status)
+        .bind(view)
+        .bind(org_id)
+        .bind(room_filter)
+        .bind(has_mom)
+        .fetch_all(&state.db)
+        .await?;
     let items: Vec<Value> = rows
         .into_iter()
         .map(|r| {
@@ -553,9 +940,19 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
             m.insert("title".into(), json!(r.title));
             m.insert("description".into(), json!(r.description));
             m.insert("location".into(), json!(r.location));
+            m.insert("roomNumber".into(), json!(r.room_number));
             m.insert("status".into(), json!(r.status));
+            m.insert("momSavedAt".into(), json!(r.mom_saved_at));
+            m.insert("recordingUrl".into(), json!(r.recording_url));
             m.insert("organizerId".into(), json!(r.organizer_id));
             m.insert("organizer".into(), json!(r.organizer_id.map(|id| json!({"id": id, "name": r.organizer_name}))));
+            m.insert(
+                "organization".into(),
+                match (r.organization_id, r.organization_name.clone()) {
+                    (Some(id), Some(name)) => json!({"id": id, "name": name}),
+                    _ => Value::Null,
+                },
+            );
             m.insert(
                 "project".into(),
                 match (r.project_id, r.project_key.clone(), r.project_name.clone()) {
@@ -566,6 +963,8 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser,
             m.insert("participantCount".into(), json!(r.participant_count));
             m.insert("actionCount".into(), json!(r.action_count));
             m.insert("actionDone".into(), json!(r.action_done));
+            m.insert("discussionCount".into(), json!(r.discussion_count));
+            m.insert("contributionCount".into(), json!(r.contribution_count));
             m.insert("canManage".into(), json!(user.is_admin() || r.organizer_id == Some(user.id) || r.created_by == Some(user.id)));
             m.insert("createdAt".into(), json!(r.created_at));
             m.insert("updatedAt".into(), json!(r.updated_at));
@@ -587,6 +986,11 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     let title = required_title(req.get("title"), "title")?;
     let description = clean_opt_text(req.get("description"), "description", 20000)?;
     let location = clean_opt_text(req.get("location"), "location", 1000)?;
+    let room_number = clean_opt_text(req.get("roomNumber"), "roomNumber", 100)?;
+    let explicit_org = parse_uuid_opt(req.get("organizationId"), "organizationId")?;
+    if let Some(oid) = explicit_org {
+        validate_organization(&state, user.workspace_id, oid, true).await?;
+    }
 
     let project_ref = project_ref_from_body(&req);
     let type_value = req.get("meetingType").or_else(|| req.get("type"));
@@ -649,19 +1053,35 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
         None => "scheduled".into(),
     };
 
+    let organization_id = match (explicit_org, project_id) {
+        (Some(oid), _) => Some(oid),
+        (None, Some(pid)) => sqlx::query_scalar("SELECT customer_id FROM projects WHERE id = $1").bind(pid).fetch_optional(&state.db).await?.flatten(),
+        (None, None) => None,
+    };
     let id = new_id();
     let mut tx = state.db.begin().await?;
+    lock_meeting_schedule(&mut tx, user.workspace_id).await?;
+    if status != "cancelled" {
+        check_room_conflict(&mut tx, user.workspace_id, tz, room_number.as_deref(), start_at, end_at, None).await?;
+        let mut everyone = participant_ids.clone();
+        if !everyone.contains(&organizer_id) {
+            everyone.push(organizer_id);
+        }
+        check_participant_conflicts(&mut tx, user.workspace_id, tz, &everyone, start_at, end_at, None).await?;
+    }
     sqlx::query(
-        "INSERT INTO meetings (id, workspace_id, project_id, meeting_type, title, description, location, start_at, end_at, organizer_id, status, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        "INSERT INTO meetings (id, workspace_id, project_id, organization_id, meeting_type, title, description, location, room_number, start_at, end_at, organizer_id, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(id)
     .bind(user.workspace_id)
     .bind(project_id)
+    .bind(organization_id)
     .bind(&meeting_type)
     .bind(&title)
     .bind(&description)
     .bind(&location)
+    .bind(&room_number)
     .bind(start_at)
     .bind(end_at)
     .bind(organizer_id)
@@ -682,15 +1102,27 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
             .await?;
     }
     tx.commit().await?;
+    let mut notify_list = participant_ids.clone();
+    notify_list.push(organizer_id);
+    let payload = meeting_notification_payload(&state, tz, id, &title, start_at, end_at, room_number.as_deref(), organization_id, None).await;
+    notify_meeting_users(&state, user.workspace_id, user.id, notify_list, "meeting_invited", payload).await;
     record_event(
         &state,
         id,
         Some(user.id),
         "meeting.created",
-        json!({"title": title, "meetingType": meeting_type, "projectId": project_id, "participantCount": participant_ids.len() + 1}),
+        json!({"title": title, "meetingType": meeting_type, "projectId": project_id, "organizationId": organization_id, "roomNumber": room_number, "participantCount": participant_ids.len() + 1}),
     )
     .await;
-    audit(&state, user.workspace_id, Some(user.id), "meeting.created", Some(id.to_string()), json!({"title": title, "meetingType": meeting_type})).await;
+    audit(
+        &state,
+        user.workspace_id,
+        Some(user.id),
+        "meeting.created",
+        Some(id.to_string()),
+        json!({"title": title, "meetingType": meeting_type, "organizationId": organization_id, "roomNumber": room_number}),
+    )
+    .await;
     let access = meeting_access(&state, &user, id).await?;
     let detail = detail_json(&state, &user, &access).await?;
     Ok((StatusCode::CREATED, Json(detail)))
@@ -721,6 +1153,16 @@ pub async fn update(State(state): State<AppState>, CurrentUser(user): CurrentUse
     let description =
         if req.get("description").is_some() { clean_opt_text(req.get("description"), "description", 20000)? } else { existing.description.clone() };
     let location = if req.get("location").is_some() { clean_opt_text(req.get("location"), "location", 1000)? } else { existing.location.clone() };
+    let room_number = if req.get("roomNumber").is_some() { clean_opt_text(req.get("roomNumber"), "roomNumber", 100)? } else { existing.room_number.clone() };
+    let organization_id = if req.get("organizationId").is_some() {
+        let oid = parse_uuid_opt(req.get("organizationId"), "organizationId")?;
+        if let Some(o) = oid {
+            validate_organization(&state, user.workspace_id, o, false).await?;
+        }
+        oid
+    } else {
+        existing.organization_id
+    };
 
     let type_present = req.get("meetingType").is_some() || req.get("type").is_some();
     let project_present = req.get("projectKey").is_some() || req.get("projectId").is_some();
@@ -810,36 +1252,67 @@ pub async fn update(State(state): State<AppState>, CurrentUser(user): CurrentUse
         None => existing.status.clone(),
     };
 
+    let time_changed = start_at != existing.start_at || end_at != existing.end_at;
+    let room_changed = room_number != existing.room_number;
+    let reactivated = existing.status == "cancelled" && status != "cancelled";
+    let mut tx = state.db.begin().await?;
+    lock_meeting_schedule(&mut tx, user.workspace_id).await?;
+    if status != "cancelled" && (time_changed || room_changed || reactivated) {
+        check_room_conflict(&mut tx, user.workspace_id, tz, room_number.as_deref(), start_at, end_at, Some(id)).await?;
+    }
+    if status != "cancelled" && (time_changed || reactivated) {
+        let current_participants: Vec<Uuid> =
+            sqlx::query_scalar("SELECT user_id FROM meeting_participants WHERE meeting_id = $1 AND added_after_meeting = false")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        check_participant_conflicts(&mut tx, user.workspace_id, tz, &current_participants, start_at, end_at, Some(id)).await?;
+    }
     sqlx::query(
-        "UPDATE meetings SET project_id = $2, meeting_type = $3, title = $4, description = $5, location = $6, start_at = $7, end_at = $8,
-                organizer_id = $9, status = $10, updated_at = now()
+        "UPDATE meetings SET project_id = $2, organization_id = $3, meeting_type = $4, title = $5, description = $6, location = $7, room_number = $8,
+                start_at = $9, end_at = $10, organizer_id = $11, status = $12, updated_at = now()
           WHERE id = $1",
     )
     .bind(id)
     .bind(project_id)
+    .bind(organization_id)
     .bind(&meeting_type)
     .bind(&title)
     .bind(&description)
     .bind(&location)
+    .bind(&room_number)
     .bind(start_at)
     .bind(end_at)
     .bind(organizer_id)
     .bind(&status)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     if let Some(oid) = organizer_id {
         sqlx::query("INSERT INTO meeting_participants (meeting_id, user_id, attendance) VALUES ($1, $2, 'accepted') ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(oid)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
+    }
+    tx.commit().await?;
+    let important_change = title != existing.title || time_changed || room_changed || status != existing.status || organization_id != existing.organization_id;
+    if important_change {
+        let recipients: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM meeting_participants WHERE meeting_id = $1").bind(id).fetch_all(&state.db).await?;
+        let summary = match (time_changed, room_changed, status != existing.status) {
+            (true, _, _) => Some("Meeting time updated"),
+            (_, true, _) => Some("Meeting room updated"),
+            (_, _, true) => Some("Meeting status updated"),
+            _ => Some("Meeting details updated"),
+        };
+        let payload = meeting_notification_payload(&state, tz, id, &title, start_at, end_at, room_number.as_deref(), organization_id, summary).await;
+        notify_meeting_users(&state, user.workspace_id, user.id, recipients, "meeting_updated", payload).await;
     }
     record_event(
         &state,
         id,
         Some(user.id),
         "meeting.updated",
-        json!({"title": title, "status": status, "projectChanged": project_id != existing.project_id, "timeChanged": start_at != existing.start_at || end_at != existing.end_at}),
+        json!({"title": title, "status": status, "projectChanged": project_id != existing.project_id, "timeChanged": time_changed, "roomChanged": room_changed}),
     )
     .await;
     let access = meeting_access(&state, &user, id).await?;
@@ -931,6 +1404,18 @@ pub async fn set_participants(
         keep.push(organizer);
     }
     let mut tx = state.db.begin().await?;
+    lock_meeting_schedule(&mut tx, user.workspace_id).await?;
+    let existing_ids: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM meeting_participants WHERE meeting_id = $1")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+    let newly_added: Vec<Uuid> = keep.iter().copied().filter(|uid| !existing_ids.contains(uid)).collect();
+    if access.row.status != "cancelled" && !newly_added.is_empty() {
+        let tz = workspace_tz(&state, user.workspace_id).await;
+        check_participant_conflicts(&mut tx, user.workspace_id, tz, &newly_added, access.row.start_at, access.row.end_at, Some(id)).await?;
+    }
     for uid in &keep {
         sqlx::query("INSERT INTO meeting_participants (meeting_id, user_id, attendance) VALUES ($1, $2, 'invited') ON CONFLICT DO NOTHING")
             .bind(id)
@@ -944,6 +1429,22 @@ pub async fn set_participants(
         sqlx::query("DELETE FROM meeting_participants WHERE meeting_id = $1 AND NOT (user_id = ANY($2))").bind(id).bind(&keep).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    if !newly_added.is_empty() {
+        let tz = workspace_tz(&state, user.workspace_id).await;
+        let payload = meeting_notification_payload(
+            &state,
+            tz,
+            id,
+            &access.row.title,
+            access.row.start_at,
+            access.row.end_at,
+            access.row.room_number.as_deref(),
+            access.row.organization_id,
+            None,
+        )
+        .await;
+        notify_meeting_users(&state, user.workspace_id, user.id, newly_added, "meeting_invited", payload).await;
+    }
     record_event(&state, id, Some(user.id), "participants.updated", json!({"userIds": keep})).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1053,6 +1554,317 @@ pub async fn create_discussion(
 
     record_event(&state, id, Some(user.id), "discussion.created", json!({"discussionId": did, "title": title})).await;
     Ok((StatusCode::CREATED, Json(json!({"id": did}))))
+}
+
+// ---- structured MoM, post-meeting tagging, and member contributions ----
+
+/// `PUT /meetings/{id}/mom` — saves the structured Minutes of Meeting (MoM) table atomically:
+/// ordered discussion points with multiple involved members, optional notes, and recording link.
+pub async fn save_mom(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>, Json(req): Json<Value>) -> ApiResult<Json<Value>> {
+    if !req.is_object() {
+        return Err(ApiError::bad("MoM payload must be a JSON object"));
+    }
+    let access = meeting_access(&state, &user, id).await?;
+    if !access.can_manage {
+        return Err(ApiError::Denied("only the organizer or an administrator can save the main MoM".into()));
+    }
+    let notes = if req.get("notes").is_some() { clean_opt_text(req.get("notes"), "notes", 20000)? } else { access.row.mom_notes.clone() };
+    let recording_url = if req.get("recordingUrl").is_some() { validate_recording_url(req.get("recordingUrl"))? } else { access.row.recording_url.clone() };
+    let points_val = req.get("points").and_then(Value::as_array).ok_or_else(|| ApiError::bad("points must be a list"))?;
+    if points_val.len() > 200 {
+        return Err(ApiError::bad("at most 200 MoM discussion points are allowed"));
+    }
+
+    struct ParsedPoint {
+        id: Option<Uuid>,
+        text: String,
+        title: String,
+        member_ids: Vec<Uuid>,
+    }
+    let mut all_members: Vec<Uuid> = Vec::new();
+    let mut seen_members: HashSet<Uuid> = HashSet::new();
+    let mut points: Vec<ParsedPoint> = Vec::with_capacity(points_val.len());
+    for (idx, item) in points_val.iter().enumerate() {
+        let obj = item.as_object().ok_or_else(|| ApiError::bad("each MoM point must be an object"))?;
+        let pid = parse_uuid_opt(obj.get("id"), "id")?;
+        let raw_text = obj.get("text").or_else(|| obj.get("details")).and_then(Value::as_str).unwrap_or("").trim();
+        let raw_title = obj.get("title").and_then(Value::as_str).unwrap_or("").trim();
+        let text = if !raw_text.is_empty() { raw_text } else { raw_title };
+        if text.is_empty() {
+            return Err(ApiError::bad(format!("MoM point {} cannot be empty", idx + 1)));
+        }
+        if text.chars().count() > 20000 {
+            return Err(ApiError::bad("each MoM point is 20000 characters at most"));
+        }
+        let title_derived = if !raw_title.is_empty() {
+            raw_title.chars().take(300).collect::<String>()
+        } else {
+            text.lines().next().unwrap_or(text).chars().take(120).collect::<String>()
+        };
+        let member_ids = parse_uuid_list(obj.get("memberIds"), "memberIds")?;
+        for &mid in &member_ids {
+            if seen_members.insert(mid) {
+                all_members.push(mid);
+            }
+        }
+        points.push(ParsedPoint { id: pid, text: text.to_string(), title: title_derived, member_ids });
+    }
+    validate_user_ids(&state, user.workspace_id, &all_members).await?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT id FROM meetings WHERE id = $1 AND workspace_id = $2 FOR UPDATE").bind(id).bind(user.workspace_id).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE meetings SET mom_notes = $2, recording_url = $3, mom_saved_at = now(), mom_saved_by = $4, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&notes)
+        .bind(&recording_url)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+
+    let existing_ids: HashSet<Uuid> =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM meeting_discussions WHERE meeting_id = $1").bind(id).fetch_all(&mut *tx).await?.into_iter().collect();
+    let mut kept_ids: Vec<Uuid> = Vec::with_capacity(points.len());
+    for (idx, p) in points.iter().enumerate() {
+        let pos = (idx + 1) as f64;
+        let first_member = p.member_ids.first().copied();
+        let did = match p.id {
+            Some(eid) if existing_ids.contains(&eid) => {
+                sqlx::query("UPDATE meeting_discussions SET title = $3, details = $4, responsible_id = $5, position = $6, updated_at = now() WHERE id = $1 AND meeting_id = $2")
+                    .bind(eid)
+                    .bind(id)
+                    .bind(&p.title)
+                    .bind(&p.text)
+                    .bind(first_member)
+                    .bind(pos)
+                    .execute(&mut *tx)
+                    .await?;
+                eid
+            }
+            _ => {
+                let nid = new_id();
+                sqlx::query(
+                    "INSERT INTO meeting_discussions (id, meeting_id, title, details, responsible_id, discussion_at, position, created_by)
+                     VALUES ($1, $2, $3, $4, $5, now(), $6, $7)",
+                )
+                .bind(nid)
+                .bind(id)
+                .bind(&p.title)
+                .bind(&p.text)
+                .bind(first_member)
+                .bind(pos)
+                .bind(user.id)
+                .execute(&mut *tx)
+                .await?;
+                nid
+            }
+        };
+        sqlx::query("DELETE FROM meeting_discussion_members WHERE discussion_id = $1").bind(did).execute(&mut *tx).await?;
+        for mid in &p.member_ids {
+            sqlx::query("INSERT INTO meeting_discussion_members (discussion_id, user_id, added_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(did)
+                .bind(mid)
+                .bind(user.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        kept_ids.push(did);
+    }
+    if kept_ids.is_empty() {
+        sqlx::query("DELETE FROM meeting_discussions WHERE meeting_id = $1").bind(id).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("DELETE FROM meeting_discussions WHERE meeting_id = $1 AND NOT (id = ANY($2))").bind(id).bind(&kept_ids).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+
+    record_event(
+        &state,
+        id,
+        Some(user.id),
+        "mom.saved",
+        json!({"pointCount": kept_ids.len(), "hasNotes": notes.is_some(), "hasRecording": recording_url.is_some()}),
+    )
+    .await;
+    audit(&state, user.workspace_id, Some(user.id), "mom.saved", Some(id.to_string()), json!({"pointCount": kept_ids.len()})).await;
+    let access = meeting_access(&state, &user, id).await?;
+    Ok(Json(detail_json(&state, &user, &access).await?))
+}
+
+/// `POST /meetings/{id}/mom/members` — tags additional people after a meeting without modifying
+/// original meeting attendance records. Optionally associates them with a discussion point.
+pub async fn tag_mom_members(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let access = meeting_access(&state, &user, id).await?;
+    if !access.can_manage {
+        return Err(ApiError::Denied("only the organizer or an administrator can tag members after the meeting".into()));
+    }
+    let user_ids = parse_uuid_list(req.get("userIds"), "userIds")?;
+    if user_ids.is_empty() {
+        return Err(ApiError::bad("select at least one person to tag"));
+    }
+    validate_user_ids(&state, user.workspace_id, &user_ids).await?;
+    let discussion_id = parse_uuid_opt(req.get("discussionId"), "discussionId")?;
+    if let Some(did) = discussion_id
+        && !discussion_belongs(&state, id, did).await?
+    {
+        return Err(ApiError::bad("the discussion point doesn't belong to this meeting"));
+    }
+
+    let mut tx = state.db.begin().await?;
+    let mut newly_tagged: Vec<Uuid> = Vec::new();
+    for uid in &user_ids {
+        // Never overwrite an existing participant's attendance record.
+        let added = sqlx::query(
+            "INSERT INTO meeting_participants (meeting_id, user_id, attendance, added_after_meeting, added_by)
+             VALUES ($1, $2, 'invited', true, $3) ON CONFLICT (meeting_id, user_id) DO NOTHING",
+        )
+        .bind(id)
+        .bind(uid)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+        let mut tagged_point = false;
+        if let Some(did) = discussion_id {
+            let p_added = sqlx::query("INSERT INTO meeting_discussion_members (discussion_id, user_id, added_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(did)
+                .bind(uid)
+                .bind(user.id)
+                .execute(&mut *tx)
+                .await?;
+            tagged_point = p_added.rows_affected() > 0;
+        }
+        if added.rows_affected() > 0 || tagged_point {
+            newly_tagged.push(*uid);
+        }
+    }
+    tx.commit().await?;
+
+    if !newly_tagged.is_empty() {
+        let tz = workspace_tz(&state, user.workspace_id).await;
+        let payload = meeting_notification_payload(
+            &state,
+            tz,
+            id,
+            &access.row.title,
+            access.row.start_at,
+            access.row.end_at,
+            access.row.room_number.as_deref(),
+            access.row.organization_id,
+            Some("You were tagged on the Minutes of Meeting (MoM)"),
+        )
+        .await;
+        notify_meeting_users(&state, user.workspace_id, user.id, newly_tagged.clone(), "meeting_tagged", payload).await;
+    }
+    record_event(&state, id, Some(user.id), "mom.members_tagged", json!({"userIds": user_ids, "discussionId": discussion_id})).await;
+    audit(&state, user.workspace_id, Some(user.id), "mom.members_tagged", Some(id.to_string()), json!({"userIds": user_ids, "discussionId": discussion_id}))
+        .await;
+    let access = meeting_access(&state, &user, id).await?;
+    Ok(Json(detail_json(&state, &user, &access).await?))
+}
+
+/// `POST /meetings/{id}/contributions` — lets involved members append their own post-meeting
+/// updates without modifying the organizer's original MoM content.
+pub async fn create_contribution(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let access = meeting_access(&state, &user, id).await?;
+    if !access.participant && !access.can_manage {
+        return Err(ApiError::Denied("only involved meeting members can add contributions".into()));
+    }
+    let content = req.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("content is required"))?;
+    if content.chars().count() > 5000 {
+        return Err(ApiError::bad("a contribution is 5000 characters at most"));
+    }
+    let discussion_id = parse_uuid_opt(req.get("discussionId"), "discussionId")?;
+    if let Some(did) = discussion_id
+        && !discussion_belongs(&state, id, did).await?
+    {
+        return Err(ApiError::bad("the discussion point doesn't belong to this meeting"));
+    }
+    let cid = new_id();
+    sqlx::query("INSERT INTO meeting_contributions (id, meeting_id, discussion_id, author_id, content) VALUES ($1, $2, $3, $4, $5)")
+        .bind(cid)
+        .bind(id)
+        .bind(discussion_id)
+        .bind(user.id)
+        .bind(content)
+        .execute(&state.db)
+        .await?;
+
+    let mut recipients: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM meeting_participants WHERE meeting_id = $1").bind(id).fetch_all(&state.db).await?;
+    if let Some(oid) = access.row.organizer_id {
+        recipients.push(oid);
+    }
+    let tz = workspace_tz(&state, user.workspace_id).await;
+    let payload = meeting_notification_payload(
+        &state,
+        tz,
+        id,
+        &access.row.title,
+        access.row.start_at,
+        access.row.end_at,
+        access.row.room_number.as_deref(),
+        access.row.organization_id,
+        Some("New contribution added to Minutes of Meeting (MoM)"),
+    )
+    .await;
+    notify_meeting_users(&state, user.workspace_id, user.id, recipients, "mom_contribution", payload).await;
+    record_event(&state, id, Some(user.id), "mom.contribution_added", json!({"contributionId": cid, "discussionId": discussion_id})).await;
+    Ok((StatusCode::CREATED, Json(json!({"id": cid}))))
+}
+
+/// `PATCH /meetings/{id}/contributions/{cid}` — author, organizer or admin only.
+pub async fn update_contribution(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((id, cid)): Path<(Uuid, Uuid)>,
+    Json(req): Json<Value>,
+) -> ApiResult<StatusCode> {
+    let access = meeting_access(&state, &user, id).await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2")
+        .bind(cid)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    let author_id = author_id.ok_or(ApiError::NotFound("contribution"))?;
+    if author_id != user.id && !access.can_manage {
+        return Err(ApiError::Denied("you can only edit your own contributions".into()));
+    }
+    let content = req.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("content is required"))?;
+    if content.chars().count() > 5000 {
+        return Err(ApiError::bad("a contribution is 5000 characters at most"));
+    }
+    sqlx::query("UPDATE meeting_contributions SET content = $3, updated_at = now() WHERE id = $1 AND meeting_id = $2")
+        .bind(cid)
+        .bind(id)
+        .bind(content)
+        .execute(&state.db)
+        .await?;
+    record_event(&state, id, Some(user.id), "mom.contribution_updated", json!({"contributionId": cid})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /meetings/{id}/contributions/{cid}` — author, organizer or admin only.
+pub async fn delete_contribution(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path((id, cid)): Path<(Uuid, Uuid)>) -> ApiResult<StatusCode> {
+    let access = meeting_access(&state, &user, id).await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2")
+        .bind(cid)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    let author_id = author_id.ok_or(ApiError::NotFound("contribution"))?;
+    if author_id != user.id && !access.can_manage {
+        return Err(ApiError::Denied("you can only delete your own contributions".into()));
+    }
+    sqlx::query("DELETE FROM meeting_contributions WHERE id = $1 AND meeting_id = $2").bind(cid).bind(id).execute(&state.db).await?;
+    record_event(&state, id, Some(user.id), "mom.contribution_deleted", json!({"contributionId": cid})).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `PATCH /meetings/{id}/discussions/{discussion_id}`.
@@ -1850,7 +2662,15 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
 
     let project: Option<(Uuid, String, String)> =
         sqlx::query_as("SELECT id, key, name FROM projects WHERE id = $1").bind(row.project_id).fetch_optional(&state.db).await?;
+    let organization: Option<(Uuid, String)> = match row.organization_id {
+        Some(oid) => sqlx::query_as("SELECT id, name FROM organizations WHERE id = $1").bind(oid).fetch_optional(&state.db).await?,
+        None => None,
+    };
     let organizer: Option<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM users WHERE id = $1").bind(row.organizer_id).fetch_optional(&state.db).await?;
+    let mom_saved_by: Option<(Uuid, String)> = match row.mom_saved_by {
+        Some(uid) => sqlx::query_as("SELECT id, name FROM users WHERE id = $1").bind(uid).fetch_optional(&state.db).await?,
+        None => None,
+    };
 
     #[derive(sqlx::FromRow)]
     struct ParticipantRow {
@@ -1860,11 +2680,66 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
         role: String,
         attendance: String,
         added_at: DateTime<Utc>,
+        added_after_meeting: bool,
+        added_by: Option<Uuid>,
+        added_by_name: Option<String>,
+        department: Option<String>,
+        designation: Option<String>,
+        employee_number: Option<String>,
     }
     let participants: Vec<ParticipantRow> = sqlx::query_as(
-        "SELECT p.user_id, u.name, u.email, u.role, p.attendance, p.added_at
-           FROM meeting_participants p JOIN users u ON u.id = p.user_id
+        "SELECT p.user_id, u.name, u.email, u.role, p.attendance, p.added_at, p.added_after_meeting,
+                p.added_by, ab.name AS added_by_name, e.department, e.designation, e.employee_number
+           FROM meeting_participants p
+           JOIN users u ON u.id = p.user_id
+           LEFT JOIN users ab ON ab.id = p.added_by
+           LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
           WHERE p.meeting_id = $1 ORDER BY lower(u.name)",
+    )
+    .bind(row.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    #[derive(sqlx::FromRow)]
+    struct DiscMemberRow {
+        discussion_id: Uuid,
+        user_id: Uuid,
+        name: String,
+        department: Option<String>,
+        designation: Option<String>,
+        added_by: Option<Uuid>,
+        added_at: DateTime<Utc>,
+    }
+    let disc_members: Vec<DiscMemberRow> = sqlx::query_as(
+        "SELECT dm.discussion_id, dm.user_id, u.name, e.department, e.designation, dm.added_by, dm.added_at
+           FROM meeting_discussion_members dm
+           JOIN meeting_discussions d ON d.id = dm.discussion_id
+           JOIN users u ON u.id = dm.user_id
+           LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
+          WHERE d.meeting_id = $1 ORDER BY lower(u.name)",
+    )
+    .bind(row.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    #[derive(sqlx::FromRow)]
+    struct ContributionRow {
+        id: Uuid,
+        discussion_id: Option<Uuid>,
+        author_id: Uuid,
+        author_name: String,
+        author_department: Option<String>,
+        content: String,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    let contributions: Vec<ContributionRow> = sqlx::query_as(
+        "SELECT c.id, c.discussion_id, c.author_id, u.name AS author_name, e.department AS author_department,
+                c.content, c.created_at, c.updated_at
+           FROM meeting_contributions c
+           JOIN users u ON u.id = c.author_id
+           LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
+          WHERE c.meeting_id = $1 ORDER BY c.created_at ASC",
     )
     .bind(row.id)
     .fetch_all(&state.db)
@@ -2033,18 +2908,43 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
             })
         })
         .collect();
+    let contributions_json: Vec<Value> = contributions
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id, "discussionId": c.discussion_id, "content": c.content,
+                "author": { "id": c.author_id, "name": c.author_name, "department": c.author_department },
+                "createdAt": c.created_at, "updatedAt": c.updated_at,
+                "canEdit": c.author_id == user.id || access.can_manage,
+            })
+        })
+        .collect();
     let discussions_json: Vec<Value> = discussions
         .iter()
         .map(|d| {
+            let members: Vec<Value> = disc_members
+                .iter()
+                .filter(|m| m.discussion_id == d.id)
+                .map(|m| {
+                    json!({
+                        "userId": m.user_id, "name": m.name, "department": m.department,
+                        "designation": m.designation, "addedBy": m.added_by, "addedAt": m.added_at,
+                    })
+                })
+                .collect();
+            let member_ids: Vec<Uuid> = disc_members.iter().filter(|m| m.discussion_id == d.id).map(|m| m.user_id).collect();
             json!({
                 "id": d.id, "title": d.title, "details": d.details, "position": d.position, "discussionAt": d.discussion_at,
                 "responsibleId": d.responsible_id,
                 "responsible": d.responsible_id.map(|id| json!({"id": id, "name": d.responsible_name})),
+                "memberIds": member_ids,
+                "members": members,
                 "createdBy": d.created_by.map(|id| json!({"id": id, "name": d.created_by_name})),
                 "createdAt": d.created_at, "updatedAt": d.updated_at,
                 "attachments": attachments_json.iter().filter(|a| a["discussionId"] == json!(d.id)).cloned().collect::<Vec<_>>(),
                 "decisions": decisions_json.iter().filter(|x| x["relatedDiscussionId"] == json!(d.id)).cloned().collect::<Vec<_>>(),
                 "actionItems": actions_json.iter().filter(|x| x["relatedDiscussionId"] == json!(d.id)).cloned().collect::<Vec<_>>(),
+                "contributions": contributions_json.iter().filter(|x| x["discussionId"] == json!(d.id)).cloned().collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -2055,10 +2955,16 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
     out.insert("title".into(), json!(row.title));
     out.insert("description".into(), json!(row.description));
     out.insert("location".into(), json!(row.location));
+    out.insert("roomNumber".into(), json!(row.room_number));
+    out.insert("momNotes".into(), json!(row.mom_notes));
+    out.insert("recordingUrl".into(), json!(row.recording_url));
+    out.insert("momSavedAt".into(), json!(row.mom_saved_at));
+    out.insert("momSavedBy".into(), json!(mom_saved_by.as_ref().map(|(id, name)| json!({"id": id, "name": name}))));
     out.insert("status".into(), json!(row.status));
     out.insert("timeZone".into(), json!(tz.name()));
     out.insert("organizerId".into(), json!(row.organizer_id));
     out.insert("organizer".into(), json!(organizer.as_ref().map(|(id, name)| json!({"id": id, "name": name}))));
+    out.insert("organization".into(), json!(organization.as_ref().map(|(id, name)| json!({"id": id, "name": name}))));
     out.insert("project".into(), json!(project.as_ref().map(|(id, key, name)| json!({"id": id, "key": key, "name": name}))));
     out.insert("createdBy".into(), json!(row.created_by));
     out.insert("createdAt".into(), json!(row.created_at));
@@ -2071,6 +2977,9 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
                 .map(|p| json!({
                     "userId": p.user_id, "name": p.name, "email": if hide_email { None } else { p.email.clone() }, "role": p.role,
                     "attendance": p.attendance, "addedAt": p.added_at,
+                    "addedAfterMeeting": p.added_after_meeting,
+                    "addedBy": p.added_by.map(|id| json!({"id": id, "name": p.added_by_name})),
+                    "department": p.department, "designation": p.designation, "employeeNumber": p.employee_number,
                 }))
                 .collect::<Vec<_>>()
         ),
@@ -2079,6 +2988,7 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
     out.insert("decisions".into(), json!(decisions_json));
     out.insert("actionItems".into(), json!(actions_json));
     out.insert("attachments".into(), json!(attachments_json));
+    out.insert("contributions".into(), json!(contributions_json));
     out.insert(
         "events".into(),
         json!(
@@ -2097,6 +3007,9 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
             "canEdit": access.can_manage,
             "canManageParticipants": access.can_manage,
             "canManageMinutes": access.can_minutes,
+            "canSaveMom": access.can_manage,
+            "canTagMembers": access.can_manage,
+            "canContribute": access.participant || access.can_manage,
             "canDelete": access.can_manage,
             "canUpdateOwnAttendance": access.participant,
             "isParticipant": access.participant,
@@ -2114,6 +3027,9 @@ pub async fn minutes_markdown(State(state): State<AppState>, CurrentUser(user): 
     md.push_str(&format!("# {}\n\n", detail["title"].as_str().unwrap_or("Meeting")));
     let kind = if detail["meetingType"] == "project" { "Project Meeting" } else { "General Company Meeting" };
     md.push_str(&format!("- **Type:** {kind}\n"));
+    if let Some(o) = detail["organization"]["name"].as_str() {
+        md.push_str(&format!("- **Organization:** {o}\n"));
+    }
     if let Some(p) = detail["project"]["name"].as_str() {
         md.push_str(&format!("- **Project:** {} ({})\n", p, detail["project"]["key"].as_str().unwrap_or("")));
     }
@@ -2126,8 +3042,14 @@ pub async fn minutes_markdown(State(state): State<AppState>, CurrentUser(user): 
     ));
     let mins = detail["durationMinutes"].as_i64().unwrap_or(0);
     md.push_str(&format!("- **Duration:** {}h {:02}m\n", mins / 60, mins % 60));
+    if let Some(rn) = detail["roomNumber"].as_str().filter(|s| !s.is_empty()) {
+        md.push_str(&format!("- **Room:** {rn}\n"));
+    }
     if let Some(l) = detail["location"].as_str().filter(|s| !s.is_empty()) {
         md.push_str(&format!("- **Location / link:** {l}\n"));
+    }
+    if let Some(rec) = detail["recordingUrl"].as_str().filter(|s| !s.is_empty()) {
+        md.push_str(&format!("- **Recording:** {rec}\n"));
     }
     if let Some(o) = detail["organizer"]["name"].as_str() {
         md.push_str(&format!("- **Organizer:** {o}\n"));
@@ -2147,20 +3069,35 @@ pub async fn minutes_markdown(State(state): State<AppState>, CurrentUser(user): 
             ));
         }
     }
-    md.push_str("\n## Discussions\n\n");
+    md.push_str("\n## Minutes of Meeting (MoM)\n\n");
     if let Some(ds) = detail["discussions"].as_array() {
         if ds.is_empty() {
-            md.push_str("_No discussion notes._\n\n");
-        }
-        for d in ds {
-            md.push_str(&format!("### {}\n\n", d["title"].as_str().unwrap_or("")));
-            if let Some(r) = d["responsible"]["name"].as_str() {
-                md.push_str(&format!("Responsible: {r}\n\n"));
+            md.push_str("_No discussion points recorded._\n\n");
+        } else {
+            md.push_str("| List of MoM | Discussion Point | Involved Members |\n|---|---|---|\n");
+            for (idx, d) in ds.iter().enumerate() {
+                let text = d["details"].as_str().filter(|s| !s.is_empty()).or_else(|| d["title"].as_str()).unwrap_or("").replace('\n', " ").replace('|', "\\|");
+                let members: Vec<&str> = d["members"].as_array().map(|arr| arr.iter().filter_map(|m| m["name"].as_str()).collect()).unwrap_or_default();
+                let members_str = if members.is_empty() { d["responsible"]["name"].as_str().unwrap_or("—").to_string() } else { members.join(", ") };
+                md.push_str(&format!("| {} | {} | {} |\n", idx + 1, text, members_str.replace('|', "\\|")));
             }
-            if let Some(t) = d["details"].as_str().filter(|s| !s.is_empty()) {
-                md.push_str(&format!("{t}\n\n"));
-            }
+            md.push('\n');
         }
+    }
+    if let Some(notes) = detail["momNotes"].as_str().filter(|s| !s.is_empty()) {
+        md.push_str(&format!("### Notes\n\n{notes}\n\n"));
+    }
+    if let Some(cs) = detail["contributions"].as_array().filter(|a| !a.is_empty()) {
+        md.push_str("### Member Contributions\n\n");
+        for c in cs {
+            md.push_str(&format!(
+                "- **{}** ({}): {}\n",
+                c["author"]["name"].as_str().unwrap_or(""),
+                c["createdAt"].as_str().unwrap_or(""),
+                c["content"].as_str().unwrap_or("")
+            ));
+        }
+        md.push('\n');
     }
     md.push_str("## Decisions\n\n");
     if let Some(ds) = detail["decisions"].as_array() {

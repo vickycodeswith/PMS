@@ -204,8 +204,7 @@ pub async fn register(State(state): State<AppState>, Json(req): Json<RegisterReq
                 .bind(hash)
                 .execute(&state.db)
                 .await?;
-            let url = verification_link(&state, uid).await?;
-            let emailed = super::email::send_verification(&state, ws, &email, name, &url).await;
+            let emailed = issue_verification(&state, ws, uid, &email, name).await?;
             (uid, emailed)
         }
         Some(_) => return Err(ApiError::Conflict("someone with this e-mail address already has an account".into())),
@@ -224,12 +223,11 @@ pub async fn register(State(state): State<AppState>, Json(req): Json<RegisterReq
                     ApiError::Conflict(_) => ApiError::Conflict("someone with this e-mail address already has an account".into()),
                     other => other,
                 })?;
-            let url = verification_link(&state, id).await?;
-            let emailed = super::email::send_verification(&state, ws, &email, name, &url).await;
+            let emailed = issue_verification(&state, ws, id, &email, name).await?;
             (id, emailed)
         }
     };
-    audit(&state, ws, Some(id), "auth.registered", Some(email), json!({"workspace": ws_name, "verificationRequired": true})).await;
+    audit(&state, ws, Some(id), "auth.registered", Some(email), json!({"workspace": ws_name, "verificationRequired": true, "emailed": emailed})).await;
     Ok((StatusCode::CREATED, Json(json!({"ok": true, "verificationRequired": true, "emailed": emailed}))))
 }
 
@@ -238,17 +236,22 @@ pub struct VerifyEmailRequest {
     token: String,
 }
 
-/// `POST /api/auth/verify-email` — consumes a verification token and activates the pending account.
+/// `POST /api/auth/verify-email` — atomically consumes a verification token and activates the
+/// pending account.
 pub async fn verify_email(State(state): State<AppState>, Json(req): Json<VerifyEmailRequest>) -> ApiResult<Json<Value>> {
+    let token = req.token.trim();
+    if token.is_empty() {
+        return Err(ApiError::bad("this verification link is incomplete"));
+    }
+    let mut tx = state.db.begin().await?;
     let row: Option<(Uuid, Uuid)> = sqlx::query_as(
         "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.kind = 'verify' AND l.expires_at > now()
            AND u.id = l.user_id AND u.status = 'pending' RETURNING u.id, u.workspace_id",
     )
-    .bind(token_hash(&req.token))
-    .fetch_optional(&state.db)
+    .bind(token_hash(token))
+    .fetch_optional(&mut *tx)
     .await?;
     let (id, ws) = row.ok_or_else(|| ApiError::bad("this verification link has expired or was already used"))?;
-    let mut tx = state.db.begin().await?;
     sqlx::query("UPDATE users SET status = 'active', email_verified_at = now() WHERE id = $1 AND status = 'pending'").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'verify'").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -262,8 +265,12 @@ pub struct ResendVerificationRequest {
 }
 
 /// `POST /api/auth/resend-verification` — answers 204 whether or not a pending registration
-/// exists (no enumeration), at most three e-mails per address and hour.
+/// exists (no enumeration), at most three e-mails per address and hour. Refuses cleanly when
+/// SMTP isn't configured so an existing valid verification link is never invalidated.
 pub async fn resend_verification(State(state): State<AppState>, Json(req): Json<ResendVerificationRequest>) -> ApiResult<StatusCode> {
+    if !state.mailer.enabled() {
+        return Err(ApiError::bad("e-mail isn't configured on this server; ask an administrator for a verification link"));
+    }
     let Ok(email) = validate_email(&req.email) else { return Ok(StatusCode::NO_CONTENT) };
     let row: Option<(Uuid, Uuid, String)> =
         sqlx::query_as("SELECT id, workspace_id, name FROM users WHERE lower(email) = $1 AND status = 'pending' ORDER BY created_at LIMIT 1")
@@ -280,9 +287,9 @@ pub async fn resend_verification(State(state): State<AppState>, Json(req): Json<
     if recent >= 3 {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let url = verification_link(&state, id).await?;
-    super::email::send_verification(&state, ws, &email, &name, &url).await;
-    audit(&state, ws, Some(id), "auth.verification_resent", None, json!({})).await;
+    if issue_verification(&state, ws, id, &email, &name).await? {
+        audit(&state, ws, Some(id), "auth.verification_resent", None, json!({})).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -549,30 +556,60 @@ pub async fn user_link(state: &AppState, user: Uuid, kind: &str) -> ApiResult<St
 
 /// Creates a one-time link valid for `hours`; it replaces the person's earlier link of that kind.
 pub async fn user_link_valid(state: &AppState, user: Uuid, kind: &str, hours: i32) -> ApiResult<String> {
+    let mut tx = state.db.begin().await?;
+    let url = user_link_tx(&mut tx, state, user, kind, hours).await?;
+    tx.commit().await?;
+    Ok(url)
+}
+
+/// Creates a one-time link valid for `hours` inside an existing transaction.
+pub(crate) async fn user_link_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, state: &AppState, user: Uuid, kind: &str, hours: i32) -> ApiResult<String> {
     let token = random_token();
-    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = $2").bind(user).bind(kind).execute(&state.db).await?;
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = $2").bind(user).bind(kind).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO user_links (token_hash, user_id, kind, expires_at) VALUES ($1, $2, $3, now() + make_interval(hours => $4))")
         .bind(token_hash(&token))
         .bind(user)
         .bind(kind)
         .bind(hours)
-        .execute(&state.db)
+        .execute(&mut **tx)
         .await?;
     Ok(format!("{}/welcome?token={token}", state.config.base()))
 }
 
 /// Creates a 24-hour e-mail verification link, replacing any earlier verification link.
 pub async fn verification_link(state: &AppState, user: Uuid) -> ApiResult<String> {
-    let token = random_token();
     let mut tx = state.db.begin().await?;
-    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'verify'").bind(user).execute(&mut *tx).await?;
+    let url = verification_link_tx(&mut tx, state, user).await?;
+    tx.commit().await?;
+    Ok(url)
+}
+
+async fn verification_link_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, state: &AppState, user: Uuid) -> ApiResult<String> {
+    let token = random_token();
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = 'verify'").bind(user).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO user_links (token_hash, user_id, kind, expires_at) VALUES ($1, $2, 'verify', now() + interval '24 hours')")
         .bind(token_hash(&token))
         .bind(user)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    tx.commit().await?;
     Ok(format!("{}/verify-email?token={token}", state.config.base()))
+}
+
+/// Replaces the user's verification token and, when SMTP is configured, queues the verification
+/// e-mail in the same transaction so the previous link is never lost if queueing fails.
+async fn issue_verification(state: &AppState, workspace: Uuid, user: Uuid, email: &str, name: &str) -> ApiResult<bool> {
+    let mut tx = state.db.begin().await?;
+    let url = verification_link_tx(&mut tx, state, user).await?;
+    let queued = if state.mailer.enabled() {
+        let mail = super::email::build_verification_mail(state, workspace, email, name, &url).await;
+        crate::mail::insert(&mut *tx, &mail, None).await?;
+        true
+    } else {
+        tracing::info!(user = %user, "e-mail not configured; verification link not sent");
+        false
+    };
+    tx.commit().await?;
+    Ok(queued)
 }
 
 #[derive(Deserialize)]
@@ -581,11 +618,16 @@ pub struct LinkQuery {
 }
 
 pub async fn link_info(State(state): State<AppState>, Query(q): Query<LinkQuery>) -> ApiResult<Json<Value>> {
+    let token = q.token.trim();
+    if token.is_empty() {
+        return Err(ApiError::bad("this link is incomplete"));
+    }
     let row: Option<(String, String, Option<String>, String, String)> = sqlx::query_as(
         "SELECT l.kind, u.name, u.email, w.name, u.role FROM user_links l JOIN users u ON u.id = l.user_id JOIN workspaces w ON w.id = u.workspace_id
-          WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now() AND u.status <> 'deactivated'",
+          WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now()
+            AND u.status <> 'deactivated' AND (l.kind <> 'invite' OR u.status = 'invited')",
     )
-    .bind(token_hash(&q.token))
+    .bind(token_hash(token))
     .fetch_optional(&state.db)
     .await?;
     let (kind, name, email, ws, role) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
@@ -606,30 +648,45 @@ pub async fn link_accept(State(state): State<AppState>, headers: HeaderMap, Json
     if !crate::sso::passwords_enabled(&state) {
         return Err(ApiError::bad("password sign-in is turned off; sign in with single sign-on instead"));
     }
-    validate_password(&req.password)?;
+    let token = req.token.trim();
+    if token.is_empty() {
+        return Err(ApiError::bad("this link is incomplete"));
+    }
+    validate_strong_password(&req.password)?;
     if let Some(confirm) = req.confirm_password.as_deref()
         && confirm != req.password
     {
         return Err(ApiError::bad("the passwords don't match"));
     }
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now()
-           AND u.id = l.user_id AND u.status <> 'deactivated'
-         RETURNING u.id, u.workspace_id",
-    )
-    .bind(token_hash(&req.token))
-    .fetch_optional(&state.db)
-    .await?;
-    let (uid, ws) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
     let hash = hash_password(req.password).await?;
-    sqlx::query("UPDATE users SET password_hash = $2, status = 'active', name = COALESCE(NULLIF($3, ''), name), email_verified_at = COALESCE(email_verified_at, now()), must_change_password = false WHERE id = $1")
-        .bind(uid)
-        .bind(hash)
-        .bind(req.name.as_deref().map(str::trim).unwrap_or(""))
-        .execute(&state.db)
-        .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(uid).execute(&state.db).await?;
-    audit(&state, ws, Some(uid), "auth.link_used", None, json!({})).await;
+    let mut tx = state.db.begin().await?;
+    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "DELETE FROM user_links l USING users u WHERE l.token_hash = $1 AND l.kind IN ('invite', 'reset') AND l.expires_at > now()
+           AND u.id = l.user_id AND u.status <> 'deactivated' AND (l.kind <> 'invite' OR u.status = 'invited')
+         RETURNING u.id, u.workspace_id, l.kind",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (uid, ws, kind) = row.ok_or_else(|| ApiError::bad("this link has expired or was already used"))?;
+    let updated = sqlx::query(
+        "UPDATE users SET password_hash = $2, status = 'active', name = COALESCE(NULLIF($3, ''), name),
+                email_verified_at = COALESCE(email_verified_at, now()), must_change_password = false
+          WHERE id = $1 AND (status = 'invited' OR $4 = 'reset')",
+    )
+    .bind(uid)
+    .bind(hash)
+    .bind(req.name.as_deref().map(str::trim).unwrap_or(""))
+    .bind(&kind)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::bad("this link has expired or was already used"));
+    }
+    sqlx::query("DELETE FROM user_links WHERE user_id = $1 AND kind = $2").bind(uid).bind(&kind).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(uid).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit(&state, ws, Some(uid), "auth.link_used", None, json!({"kind": kind})).await;
     // a reset link alone doesn't get past two-factor authentication: the second step follows on /login?mfa=1
     if let Some(step) = crate::mfa::second_step_cookie(&state, uid, None).await? {
         return Ok(([(header::SET_COOKIE, step)], Json(json!({ "mfaRequired": true }))).into_response());

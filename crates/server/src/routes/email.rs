@@ -51,15 +51,29 @@ async fn queue(state: &AppState, mail: Mail) -> bool {
     }
 }
 
-/// E-mails an invitation link from `admin` (best effort; the admin sees the link anyway).
+/// Builds an invitation e-mail without queueing it (so callers can insert inside a transaction).
+pub async fn build_invitation_mail(state: &AppState, admin: &User, to: &str, name: &str, url: &str) -> Mail {
+    let workspace = workspace_name(state, admin.workspace_id).await;
+    let l = lang_for(state, admin.workspace_id, to, Some(admin.id)).await;
+    let (subject, text, html) = crate::mail::invitation_mail(l, &admin.name, &workspace, name, url);
+    Mail { to: to.to_string(), subject, text, html, purpose: "invite" }
+}
+
+/// E-mails an invitation link from `admin` (best effort).
 pub async fn send_invitation(state: &AppState, admin: &User, to: &str, name: &str, url: &str) -> bool {
     if !state.mailer.enabled() {
         return false;
     }
-    let workspace = workspace_name(state, admin.workspace_id).await;
-    let l = lang_for(state, admin.workspace_id, to, Some(admin.id)).await;
-    let (subject, text, html) = crate::mail::invitation_mail(l, &admin.name, &workspace, name, url);
-    queue(state, Mail { to: to.to_string(), subject, text, html, purpose: "invite" }).await
+    let mail = build_invitation_mail(state, admin, to, name, url).await;
+    queue(state, mail).await
+}
+
+/// Builds the verification e-mail without queueing it (so callers can insert inside a transaction).
+pub async fn build_verification_mail(state: &AppState, workspace: Uuid, to: &str, name: &str, url: &str) -> Mail {
+    let ws = workspace_name(state, workspace).await;
+    let l = lang_for(state, workspace, to, None).await;
+    let (subject, text, html) = crate::mail::verification_mail(l, &ws, name, url);
+    Mail { to: to.to_string(), subject, text, html, purpose: "verify" }
 }
 
 /// E-mails a verification link to a newly registered person (best effort; admins can also
@@ -68,10 +82,8 @@ pub async fn send_verification(state: &AppState, workspace: Uuid, to: &str, name
     if !state.mailer.enabled() {
         return false;
     }
-    let ws = workspace_name(state, workspace).await;
-    let l = lang_for(state, workspace, to, None).await;
-    let (subject, text, html) = crate::mail::verification_mail(l, &ws, name, url);
-    queue(state, Mail { to: to.to_string(), subject, text, html, purpose: "verify" }).await
+    let mail = build_verification_mail(state, workspace, to, name, url).await;
+    queue(state, mail).await
 }
 
 /// The complete invitation e-mail shown to an admin for the manual Gmail workflow: recipient,
@@ -170,7 +182,7 @@ pub async fn status(State(state): State<AppState>, CurrentUser(user): CurrentUse
     Ok(Json(json!({
         "enabled": state.mailer.enabled(),
         "from": state.mailer.from_address(),
-        "server": state.mailer.target().map(|t| t.to_string()),
+        "server": state.mailer.server(),
         "pending": pending,
         "failed": failed,
         "sentLastDay": sent,
@@ -184,7 +196,7 @@ pub async fn status(State(state): State<AppState>, CurrentUser(user): CurrentUse
 pub async fn test(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
     if !state.mailer.enabled() {
-        return Err(ApiError::bad("e-mail isn't configured: set TASKCRAFT_SMTP_URL"));
+        return Err(ApiError::bad("e-mail isn't configured: set TASKCRAFT_RESEND_API_KEY or TASKCRAFT_SMTP_URL"));
     }
     let to = user.email.clone().filter(|e| !e.is_empty()).ok_or_else(|| ApiError::bad("your account has no e-mail address"))?;
     let l = crate::i18n::of_user(&state.db, user.id).await;

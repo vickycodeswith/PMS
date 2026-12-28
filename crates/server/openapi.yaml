@@ -6768,7 +6768,7 @@ paths:
     get:
       tags:
       - Meeting Minutes
-      summary: Lists accessible meetings with filters, search and date ranges.
+      summary: Lists accessible meetings with filters, search, sorting, organization scope and date ranges.
       operationId: listMeetings
       responses:
         '200':
@@ -6810,11 +6810,31 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /meetings/availability:
+    get:
+      tags:
+      - Meeting Minutes
+      summary: Lists active workspace employees (enriched with HR profiles), meeting conflict availability and booked rooms
+        for a time slot.
+      operationId: meetingAvailability
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /meetings/{id}:
     get:
       tags:
       - Meeting Minutes
-      summary: Returns meeting details, participants, discussions, decisions, actions, attachments and history.
+      summary: Returns meeting details, organization, room, participants, MoM discussions, contributions, decisions, actions,
+        attachments and history.
       operationId: getMeeting
       parameters:
       - name: id
@@ -6841,7 +6861,7 @@ paths:
     patch:
       tags:
       - Meeting Minutes
-      summary: Partially updates meeting details, timing, status, organizer or project association.
+      summary: Partially updates meeting details, organization, room, timing, status, organizer or project association.
       operationId: updateMeeting
       parameters:
       - name: id
@@ -6884,6 +6904,188 @@ paths:
         in: path
         required: true
         description: meeting id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/mom:
+    put:
+      tags:
+      - Meeting Minutes
+      summary: Atomically saves the structured Minutes of Meeting (MoM) table, involved members, optional notes and video
+        recording link.
+      operationId: saveMeetingMom
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/mom/members:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Tags additional members after a meeting without altering existing attendance records.
+      operationId: tagMomMembers
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/contributions:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Adds a post-meeting contribution by an involved member without modifying the organizer's MoM.
+      operationId: createMeetingContribution
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/contributions/{contribution_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a post-meeting contribution (author, organizer or administrator only).
+      operationId: updateMeetingContribution
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: contribution_id
+        in: path
+        required: true
+        description: contribution id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a post-meeting contribution (author, organizer or administrator only).
+      operationId: deleteMeetingContribution
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: contribution_id
+        in: path
+        required: true
+        description: contribution id
         schema:
           type: string
           format: uuid

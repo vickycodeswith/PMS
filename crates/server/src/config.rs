@@ -96,7 +96,7 @@ pub struct Config {
     #[arg(long, env = "TASKCRAFT_SESSION_DAYS", default_value_t = 30)]
     pub session_days: i64,
 
-    /// Allow the public registration form (e-mail verification requires SMTP).
+    /// Allow the public registration form (e-mail verification requires outgoing e-mail).
     #[arg(long, env = "TASKCRAFT_ALLOW_REGISTRATION", default_value_t = true)]
     pub allow_registration: bool,
 
@@ -135,6 +135,16 @@ pub struct Config {
     /// Single sign-on: OIDC / GitHub / LDAP / SAML providers, `_PROTECT_TASKCRAFT_DISABLE_PASSWORD_LOGIN_`.
     #[command(flatten)]
     pub sso: crate::sso::SsoConfig,
+
+    /// Resend HTTP API key (`re_…`). Sends outgoing e-mail over HTTPS (`api.resend.com`, port
+    /// 443), which works on hosts such as Render Free that block outbound SMTP. Takes precedence
+    /// over `TASKCRAFT_SMTP_URL` when both are set. Reuses `TASKCRAFT_MAIL_FROM` as the sender.
+    #[arg(long, env = "TASKCRAFT_RESEND_API_KEY", hide_env_values = true)]
+    pub resend_api_key: Option<String>,
+
+    /// Internal override for the Resend API endpoint (used by mocked HTTP tests only).
+    #[arg(skip)]
+    pub resend_api_url: Option<String>,
 
     /// Outgoing mail server: `smtps://user:pass@mail.example.com` (TLS, port 465),
     /// `smtp://user:pass@mail.example.com:587?tls=required` (STARTTLS) or `smtp://localhost:25`
