@@ -356,7 +356,7 @@ function WorkspaceForm({ me }: { me: Me }) {
           </label>
         </div>
         <div className="field adm-meeting-policy">
-          <span className="field-label">{t('Meetings & minutes')}</span>
+          <span className="field-label">MoM</span>
           <label className="row small">
             <input type="checkbox" checked={allowMemberCompany} onChange={(e) => setAllowMemberCompany(e.target.checked)} />
             {t('Members can create general company meetings')}
@@ -789,8 +789,10 @@ function UsersTab({ me }: { me: Me }) {
         return
       }
       if (u.status === 'invited') {
-        const r = await api.post<{ url: string; emailed?: boolean; invitation?: InvitationContent | null }>(`/users/${u.id}/invitation/resend`, { sendEmail: false })
-        setLink({ user: u, url: r.url, emailed: !!r.emailed, invitation: r.invitation ?? null })
+        const r = await api.post<{ emailed?: boolean }>(`/users/${u.id}/invitation/resend`)
+        refresh()
+        if (r.emailed) toast(t('Invitation e-mail queued for {email}', { email: u.email ?? u.name }))
+        else toast(t('Invitation e-mail was not sent. Check outgoing e-mail configuration.'))
         return
       }
       const r = await api.post<{ url: string; emailed?: boolean }>(`/users/${u.id}/link`)
@@ -914,7 +916,7 @@ function UsersTab({ me }: { me: Me }) {
                             {u.status === 'invited' && (
                               <>
                                 <button type="button" className="menu-item" onClick={() => { close(); makeLink(u) }}>
-                                  <Mail size={15} /> {t('New invitation / send from Gmail')}
+                                  <Mail size={15} /> {t('Resend invitation')}
                                 </button>
                                 <button type="button" className="menu-item danger" onClick={() => { close(); setRevoking(u) }}>
                                   <Ban size={15} /> {t('Revoke invitation')}

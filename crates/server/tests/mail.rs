@@ -256,24 +256,25 @@ async fn invitations_password_reset_and_admin_test_mail() {
     assert_eq!(send(&member, Method::POST, app.url("/admin/mail/test"), json!({})).await.0, 403);
     assert_eq!(send(&member, Method::GET, app.url("/admin/mail"), json!(null)).await.0, 403);
 
-    // an invitation is e-mailed (by the worker); the admin still gets the link
+    // an invitation is e-mailed (by the worker); the link is never exposed in the API response
     let inv = post(&owner, app.url("/users"), json!({"name": "Ivy <Invitee>", "email": "Ivy@Example.com"})).await;
     assert_eq!(inv["emailed"], true);
-    let invite_url = inv["inviteUrl"].as_str().unwrap().to_string();
+    assert_eq!(inv["status"], "invited");
+    assert!(inv.get("inviteUrl").is_none() && inv.get("invitation").is_none() && inv.get("token").is_none(), "{inv}");
     let m = sink.wait("ivy@example.com", "invited you").await;
     assert_eq!(m.subject, "Olivia Owner invited you to Acme on PMS");
+    let token = token_in(&m.text);
+    let invite_url = format!("{}/welcome?token={token}", app.base);
     assert!(m.text.contains("Hi Ivy <Invitee>,") && m.text.contains(&invite_url), "{}", m.text);
     assert!(m.html.contains("Hi Ivy &lt;Invitee&gt;,") && !m.html.contains("<Invitee>"), "{}", m.html);
     assert!(m.html.contains(&format!("href=\"{invite_url}\"")), "{}", m.html);
-    let token = token_in(&m.text);
     assert_eq!(get(&client(), app.url(&format!("/auth/link?token={token}"))).await["kind"], "invite");
     let ivy = client();
-    post(&ivy, app.url("/auth/link"), json!({"token": token, "password": "first-pass-1", "name": "Ivy Invitee"})).await;
+    post(&ivy, app.url("/auth/link"), json!({"token": token, "password": "first-pass-1", "confirmPassword": "first-pass-1", "name": "Ivy Invitee"})).await;
     assert_eq!(get(&ivy, app.url("/me")).await["user"]["status"], "active");
-    // accounts with a password get no invitation
-    let r = post(&owner, app.url("/users"), json!({"name": "Pat", "email": "pat@example.com", "password": "password123"})).await;
-    assert_eq!(r["emailed"], false);
-    assert!(r["inviteUrl"].is_null());
+    // administrators can never set a user's password
+    let (s, err) = send(&owner, Method::POST, app.url("/users"), json!({"name": "Pat", "email": "pat@example.com", "password": "password123"})).await;
+    assert_eq!(s, 400, "{err}");
 
     // forgot password: same answer for every address, a link only for real accounts
     let anon = client();
@@ -324,6 +325,162 @@ async fn invitations_password_reset_and_admin_test_mail() {
     let status = get(&owner, app.url("/admin/mail")).await;
     assert_eq!(status["pending"], 0, "{status}");
     assert!(status["sentLastDay"].as_i64().unwrap() >= 5, "{status}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resend_http_api_outbox_retries_and_invitations() {
+    use axum::extract::State as AxumState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post as axum_post;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Default)]
+    struct MockResend {
+        fail: Arc<AtomicBool>,
+        requests: Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>,
+    }
+
+    async fn handle_emails(
+        AxumState(mock): AxumState<MockResend>,
+        headers: HeaderMap,
+        Json(body): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        let auth = headers.get(reqwest::header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(String::from);
+        mock.requests.lock().unwrap().push((auth, body));
+        if mock.fail.load(Ordering::SeqCst) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"statusCode": 429, "name": "rate_limit_exceeded", "message": "Too many requests (echo re_test_fake_key_never_real)"})),
+            );
+        }
+        (StatusCode::OK, Json(json!({"id": "mock_email_01"})))
+    }
+
+    let mock = MockResend::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route("/emails", axum_post(handle_emails)).with_state(mock.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let fake_key = "re_test_fake_key_never_real";
+    let endpoint = format!("http://{addr}/emails");
+    let app = spawn_with(|c| {
+        c.resend_api_key = Some(fake_key.into());
+        c.resend_api_url = Some(endpoint);
+        c.mail_from = "PMS <noreply@example.com>".into();
+        c.base_url = "https://pms.example.com".into();
+    })
+    .await;
+
+    assert_eq!(get(&client(), app.url("/setup")).await["mail"], true);
+    let owner = app.setup(false).await;
+
+    // status reports Resend transport without exposing the API key
+    let status = get(&owner, app.url("/admin/mail")).await;
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["from"], "PMS <noreply@example.com>");
+    assert!(status["server"].as_str().unwrap().starts_with("Resend HTTP API ("), "{status}");
+    assert!(!status.to_string().contains(fake_key));
+
+    // direct test e-mail goes through Resend with Authorization header
+    let r = post(&owner, app.url("/admin/mail/test"), json!({})).await;
+    assert_eq!(r["to"], "owner@example.com");
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].0.as_deref(), Some("Bearer re_test_fake_key_never_real"));
+        assert_eq!(reqs[0].1["from"], "PMS <noreply@example.com>");
+        assert_eq!(reqs[0].1["to"], json!(["owner@example.com"]));
+        assert_eq!(reqs[0].1["subject"], "PMS test e-mail");
+        assert!(reqs[0].1["text"].as_str().unwrap().contains("E-mail from PMS works"));
+        assert!(reqs[0].1["html"].as_str().unwrap().contains("E-mail from PMS works"));
+    }
+
+    // admin creates an invited user: queued in outbox, no token in HTTP response
+    let inv = post(&owner, app.url("/users"), json!({"name": "Ria Resend", "email": "ria@example.com", "role": "member"})).await;
+    assert_eq!(inv["status"], "invited");
+    assert_eq!(inv["emailed"], true);
+    assert!(inv.get("inviteUrl").is_none() && inv.get("token").is_none() && inv.get("invitation").is_none(), "{inv}");
+
+    // transient failure from Resend triggers retry backoff and redacts the API key
+    mock.fail.store(true, Ordering::SeqCst);
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 0);
+    let (sent_at_is_null, attempts, last_error): (bool, i32, String) =
+        sqlx::query_as("SELECT sent_at IS NULL, attempts, COALESCE(last_error, '') FROM mail_outbox WHERE to_address = 'ria@example.com'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(sent_at_is_null);
+    assert_eq!(attempts, 1);
+    assert!(last_error.contains("Resend HTTP 429") && last_error.contains("rate_limit_exceeded"), "{last_error}");
+    assert!(!last_error.contains(fake_key), "API key must never be stored in last_error: {last_error}");
+    assert!(last_error.contains("[redacted]"), "{last_error}");
+
+    // retry succeeds once Resend answers 200
+    mock.fail.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE mail_outbox SET next_attempt_at = now() WHERE to_address = 'ria@example.com'").execute(&app.state.db).await.unwrap();
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 1);
+    let (sent_at_present, attempts, last_error): (bool, i32, Option<String>) =
+        sqlx::query_as("SELECT sent_at IS NOT NULL, attempts, last_error FROM mail_outbox WHERE to_address = 'ria@example.com'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(sent_at_present && attempts == 2 && last_error.is_none());
+
+    // verify headers support (from_name, reply_to, threading headers) via outbox
+    let headers = taskcraft::mail::Headers {
+        message_id: Some("<tc.1.2@example.com>".into()),
+        in_reply_to: Some("<tc.1@example.com>".into()),
+        references: Some("<tc.1@example.com>".into()),
+        reply_to: Some("Support <support@example.com>".into()),
+        from_name: Some("Acme Project".into()),
+        auto_submitted: Some("auto-generated".into()),
+    };
+    let queued = taskcraft::mail::queue_with(
+        &app.state,
+        &taskcraft::mail::Mail {
+            to: "ria@example.com".into(),
+            subject: "Threaded update".into(),
+            text: "Plain body".into(),
+            html: "<p>HTML body</p>".into(),
+            purpose: "notification",
+        },
+        Some(&headers),
+    )
+    .await
+    .unwrap();
+    assert!(queued);
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 1);
+
+    let (invite_text, threaded_body) = {
+        let reqs = mock.requests.lock().unwrap();
+        let invite_req = reqs.iter().rev().find(|(_, b)| b["subject"].as_str().unwrap_or("").contains("invited you")).unwrap();
+        let threaded_req = reqs.last().unwrap();
+        assert_eq!(invite_req.0.as_deref(), Some("Bearer re_test_fake_key_never_real"));
+        assert_eq!(invite_req.1["to"], json!(["ria@example.com"]));
+        assert_eq!(threaded_req.1["from"], "Acme Project <noreply@example.com>");
+        assert_eq!(threaded_req.1["reply_to"], "Support <support@example.com>");
+        assert_eq!(threaded_req.1["headers"]["Message-ID"], "<tc.1.2@example.com>");
+        assert_eq!(threaded_req.1["headers"]["In-Reply-To"], "<tc.1@example.com>");
+        assert_eq!(threaded_req.1["headers"]["References"], "<tc.1@example.com>");
+        assert_eq!(threaded_req.1["headers"]["Auto-Submitted"], "auto-generated");
+        (invite_req.1["text"].as_str().unwrap().to_string(), threaded_req.1["text"].as_str().unwrap().to_string())
+    };
+    assert_eq!(threaded_body, "Plain body");
+
+    // complete invitation acceptance & login using token delivered to the mocked Resend API
+    let token = token_in(&invite_text);
+    assert_eq!(get(&client(), app.url(&format!("/auth/link?token={token}"))).await["kind"], "invite");
+    let ria = client();
+    post(&ria, app.url("/auth/link"), json!({"token": token, "password": "Password123!", "confirmPassword": "Password123!"})).await;
+    assert_eq!(get(&ria, app.url("/me")).await["user"]["status"], "active");
+    assert_eq!(send(&client(), Method::POST, app.url("/auth/login"), json!({"email": "ria@example.com", "password": "Password123!"})).await.0, 200);
+
+    let status = get(&owner, app.url("/admin/mail")).await;
+    assert_eq!(status["pending"], 0, "{status}");
+    assert_eq!(status["failed"], 0, "{status}");
+    assert_eq!(status["sentLastDay"], 2, "{status}");
 }
 
 async fn pending(app: &TestApp) -> i64 {
@@ -463,7 +620,18 @@ async fn without_smtp_links_are_shown_instead() {
     let owner = app.setup(false).await;
     let inv = post(&owner, app.url("/users"), json!({"name": "Ivy", "email": "ivy@example.com"})).await;
     assert_eq!(inv["emailed"], false);
-    assert!(inv["inviteUrl"].as_str().unwrap().contains("/welcome?token="));
+    assert_eq!(inv["status"], "invited");
+    assert!(inv.get("inviteUrl").is_none() && inv.get("invitation").is_none() && inv.get("token").is_none(), "{inv}");
+    assert!(inv["mailError"].as_str().is_some_and(|s| !s.is_empty()), "{inv}");
+    let inv_id = inv["id"].as_str().unwrap();
+    let links_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM user_links WHERE user_id = $1::uuid AND kind = 'invite'").bind(inv_id).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(links_before, 1);
+    let (rs, rv) = send(&owner, Method::POST, app.url(&format!("/users/{inv_id}/invitation/resend")), json!(null)).await;
+    assert_eq!(rs, 400, "resending without SMTP must fail: {rv}");
+    let links_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM user_links WHERE user_id = $1::uuid AND kind = 'invite'").bind(inv_id).fetch_one(&app.state.db).await.unwrap();
+    assert_eq!(links_after, 1, "failed resend must not remove the existing invitation link");
     let (s, v) = send(&client(), Method::POST, app.url("/auth/forgot"), json!({"email": "owner@example.com"})).await;
     assert_eq!(s, 400, "{v}");
     assert_eq!(get(&owner, app.url("/admin/mail")).await["enabled"], false);

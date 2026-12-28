@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::app::{AppState, audit, new_id};
-use crate::auth::{CurrentUser, hash_password, require_admin};
+use crate::auth::{CurrentUser, require_admin};
 use crate::error::{ApiError, ApiResult};
 
 /// Everyone active in the workspace (people pickers, mentions).
@@ -112,20 +112,18 @@ pub struct NewUser {
     name: String,
     email: String,
     role: Option<String>,
-    /// set a password right away; without one an invitation link is returned (and e-mailed
-    /// when mail is configured and `sendEmail` is not false)
+    /// Rejected: administrators never set a user's password; invited users choose their own.
     password: Option<String>,
-    /// optional confirmation checked against `password` when supplied
-    confirm_password: Option<String>,
     /// optional teams to add the person to
     team_ids: Option<Vec<Uuid>>,
-    /// false for the manual Gmail workflow: no SMTP e-mail is queued by the server
-    send_email: Option<bool>,
 }
 
 fn valid_role(r: &str) -> ApiResult<()> {
     if matches!(r, "admin" | "member" | "guest") { Ok(()) } else { Err(ApiError::bad("role must be admin, member or guest")) }
 }
+
+/// Duration of an admin-issued invitation link (7 days).
+const INVITE_HOURS: i32 = 7 * 24;
 
 pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUser, Json(req): Json<NewUser>) -> ApiResult<(StatusCode, Json<Value>)> {
     require_admin(&user)?;
@@ -136,22 +134,9 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     if name.is_empty() {
         return Err(ApiError::bad("a name is required"));
     }
-    if req.password.is_some() && !crate::sso::passwords_enabled(&state) {
-        return Err(ApiError::bad("password sign-in is turned off; invite people to sign in through single sign-on"));
+    if req.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        return Err(ApiError::bad("administrators cannot set a user's password; an invitation link is sent instead"));
     }
-    let password = req.password.as_deref().filter(|p| !p.is_empty());
-    let hash = match password {
-        Some(p) => {
-            if let Some(confirm) = req.confirm_password.as_deref()
-                && confirm != p
-            {
-                return Err(ApiError::bad("the passwords don't match"));
-            }
-            super::auth::validate_strong_password(p)?;
-            Some(hash_password(p.to_string()).await?)
-        }
-        None => None,
-    };
     let team_ids = req.team_ids.unwrap_or_default();
     let mut tx = state.db.begin().await?;
     for team in &team_ids {
@@ -167,16 +152,13 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     let id = new_id();
     sqlx::query(
         "INSERT INTO users (id, workspace_id, email, name, role, password_hash, status, email_verified_at, must_change_password)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() ELSE NULL END, $8)",
+         VALUES ($1, $2, $3, $4, $5, NULL, 'invited', NULL, false)",
     )
     .bind(id)
     .bind(user.workspace_id)
     .bind(&email)
     .bind(name)
     .bind(&role)
-    .bind(&hash)
-    .bind(if hash.is_some() { "active" } else { "invited" })
-    .bind(hash.is_some())
     .execute(&mut *tx)
     .await
     .map_err(|e| match ApiError::from(e) {
@@ -186,19 +168,21 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     for team in &team_ids {
         sqlx::query("INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(team).bind(id).execute(&mut *tx).await?;
     }
-    tx.commit().await?;
-    let send_email = req.send_email.unwrap_or(true);
-    let (invite, emailed, invitation) = if hash.is_none() {
-        let url = super::auth::user_link(&state, id, "invite").await?;
-        let emailed = if send_email { super::email::send_invitation(&state, &user, &email, name, &url).await } else { false };
-        let (subject, body) = super::email::invitation_content(&state, &user, name, &email, &role, &url).await;
-        let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
-        (Some(url.clone()), emailed, Some(json!({"to": email, "subject": subject, "body": body, "url": url, "role": role, "expiresAt": expires_at})))
+    let url = super::auth::user_link_tx(&mut tx, &state, id, "invite", INVITE_HOURS).await?;
+    let emailed = if state.mailer.enabled() {
+        let mail = super::email::build_invitation_mail(&state, &user, &email, name, &url).await;
+        crate::mail::insert(&mut *tx, &mail, None).await?;
+        true
     } else {
-        (None, false, None)
+        tracing::info!(user = %id, "e-mail not configured; invitation not sent");
+        false
     };
-    audit(&state, user.workspace_id, Some(user.id), "user.created", Some(email), json!({"role": role, "teamIds": team_ids})).await;
-    Ok((StatusCode::CREATED, Json(json!({"id": id, "inviteUrl": invite, "emailed": emailed, "invitation": invitation}))))
+    tx.commit().await?;
+    let expires_at = chrono::Utc::now() + chrono::Duration::hours(INVITE_HOURS as i64);
+    let mail_error =
+        (!emailed).then_some("e-mail isn't configured on this server; set TASKCRAFT_RESEND_API_KEY (or TASKCRAFT_SMTP_URL) and resend the invitation");
+    audit(&state, user.workspace_id, Some(user.id), "user.created", Some(email), json!({"role": role, "teamIds": team_ids, "emailed": emailed})).await;
+    Ok((StatusCode::CREATED, Json(json!({"id": id, "status": "invited", "emailed": emailed, "expiresAt": expires_at, "mailError": mail_error}))))
 }
 
 #[derive(Deserialize)]
@@ -354,8 +338,8 @@ pub async fn remove(State(state): State<AppState>, CurrentUser(user): CurrentUse
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A new invitation (invited people) or password-reset link (everyone else), for the admin to
-/// pass on; also e-mailed to the person when mail is configured.
+/// A new invitation (invited people, sent by e-mail only — never exposes the token) or
+/// password-reset link (active accounts).
 pub async fn reset_link(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
     let (status, name, email, role): (String, String, Option<String>, String) =
@@ -368,35 +352,39 @@ pub async fn reset_link(State(state): State<AppState>, CurrentUser(user): Curren
     if status == "pending" {
         return Err(ApiError::bad("this person hasn't verified their e-mail address yet; send a new verification link instead"));
     }
-    let invite = status == "invited";
-    if !invite && !crate::sso::passwords_enabled(&state) {
+    if status == "invited" {
+        return resend_invite_inner(&state, &user, id, &name, email.as_deref(), &role).await;
+    }
+    if !crate::sso::passwords_enabled(&state) {
         return Err(ApiError::bad("password sign-in is turned off; people sign in through single sign-on"));
     }
-    let url = super::auth::user_link(&state, id, if invite { "invite" } else { "reset" }).await?;
+    let url = super::auth::user_link(&state, id, "reset").await?;
     let emailed = match email.as_deref().filter(|_| status != "deactivated") {
-        Some(to) if invite => super::email::send_invitation(&state, &user, to, &name, &url).await,
         Some(to) => super::email::send_reset_link(&state, &user, to, &name, &url).await,
         None => false,
     };
-    let invitation = if invite {
-        let to = email.clone().unwrap_or_default();
-        let (subject, body) = super::email::invitation_content(&state, &user, &name, &to, &role, &url).await;
-        Some(json!({"to": to, "subject": subject, "body": body, "url": url, "role": role}))
-    } else {
-        None
-    };
-    Ok(Json(json!({"url": url, "emailed": emailed, "invitation": invitation})))
+    Ok(Json(json!({"url": url, "emailed": emailed})))
 }
 
-/// `POST /users/{id}/invitation/resend` — creates a fresh invitation link and returns the
-/// complete manual Gmail message. SMTP is only queued when `sendEmail` is true; the default
-/// for the manual Gmail workflow is not to send automatically.
-pub async fn resend_invitation(
-    State(state): State<AppState>,
-    CurrentUser(user): CurrentUser,
-    Path(id): Path<Uuid>,
-    Json(req): Json<Value>,
-) -> ApiResult<Json<Value>> {
+async fn resend_invite_inner(state: &AppState, admin: &crate::auth::User, id: Uuid, name: &str, email: Option<&str>, role: &str) -> ApiResult<Json<Value>> {
+    if !state.mailer.enabled() {
+        return Err(ApiError::bad("e-mail isn't configured on this server; set TASKCRAFT_RESEND_API_KEY (or TASKCRAFT_SMTP_URL) before sending invitations"));
+    }
+    let to = email.map(str::trim).filter(|e| !e.is_empty()).ok_or_else(|| ApiError::bad("this account has no e-mail address"))?;
+    let mut tx = state.db.begin().await?;
+    let url = super::auth::user_link_tx(&mut tx, state, id, "invite", INVITE_HOURS).await?;
+    let mail = super::email::build_invitation_mail(state, admin, to, name, &url).await;
+    crate::mail::insert(&mut *tx, &mail, None).await?;
+    tx.commit().await?;
+    let expires_at = chrono::Utc::now() + chrono::Duration::hours(INVITE_HOURS as i64);
+    audit(state, admin.workspace_id, Some(admin.id), "user.invitation_resent", Some(id.to_string()), json!({"role": role, "emailed": true})).await;
+    Ok(Json(json!({"ok": true, "emailed": true, "expiresAt": expires_at})))
+}
+
+/// `POST /users/{id}/invitation/resend` — atomically replaces the invitation token and queues a
+/// fresh invitation e-mail. Refuses with 400 when SMTP isn't configured so the previous valid
+/// link is never invalidated, and never exposes the token in the HTTP response.
+pub async fn resend_invitation(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
     let (status, name, email, role): (String, String, Option<String>, String) =
         sqlx::query_as("SELECT status, name, email, role FROM users WHERE id = $1 AND workspace_id = $2")
@@ -408,20 +396,7 @@ pub async fn resend_invitation(
     if status != "invited" {
         return Err(ApiError::bad("only people with a pending invitation can be re-invited"));
     }
-    if !crate::sso::passwords_enabled(&state) {
-        return Err(ApiError::bad("password sign-in is turned off; invite people to sign in through single sign-on"));
-    }
-    let url = super::auth::user_link(&state, id, "invite").await?;
-    let send_email = req.get("sendEmail").and_then(|v| v.as_bool()).unwrap_or(false);
-    let to = email.clone().unwrap_or_default();
-    let emailed = if send_email && !to.is_empty() { super::email::send_invitation(&state, &user, &to, &name, &url).await } else { false };
-    let (subject, body) = super::email::invitation_content(&state, &user, &name, &to, &role, &url).await;
-    let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
-    audit(&state, user.workspace_id, Some(user.id), "user.invitation_resent", Some(id.to_string()), json!({"role": role, "emailed": emailed})).await;
-    Ok(Json(json!({
-        "url": url, "emailed": emailed,
-        "invitation": {"to": to, "subject": subject, "body": body, "url": url, "role": role, "expiresAt": expires_at},
-    })))
+    resend_invite_inner(&state, &user, id, &name, email.as_deref(), &role).await
 }
 
 /// `DELETE /users/{id}/invitation` — revokes pending invitation links and deactivates an

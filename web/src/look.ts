@@ -65,7 +65,7 @@ export function accentCss(color: string): string | null {
     `@media (prefers-color-scheme: dark) { :root:not([data-theme]) { ${D} } }`,
     `:root[data-theme='dark'] { ${D} }`,
     // the system's "more contrast" setting keeps the high-contrast colours
-    `@media (prefers-contrast: more) and (prefers-color-scheme: light) { :root:not([data-theme]) { --accent: #0b2e33; --accent-soft: #c9f1e8; --accent-text: #0b2e33; --bg-active: #c9f1e8; --on-accent: #ffffff; } }`,
+    `@media (prefers-contrast: more) and (prefers-color-scheme: light) { :root:not([data-theme]) { --accent: #0b5d42; --accent-soft: #d9f2e9; --accent-text: #0b5d42; --bg-active: #d9f2e9; --on-accent: #ffffff; } }`,
   ].join('\n')
 }
 

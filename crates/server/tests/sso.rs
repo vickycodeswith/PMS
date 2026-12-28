@@ -255,7 +255,9 @@ async fn oidc_sign_in_accepts_invitations_and_links_by_subject() {
     // an invited person signs in with the provider: the invitation is taken (case-insensitive e-mail)
     let invited = post(&owner, app.url("/users"), json!({"name": "Invited Person", "email": "sso.user@acme.test"})).await;
     let invited_id = invited["id"].as_str().unwrap().to_string();
-    let invite_token = invited["inviteUrl"].as_str().unwrap().split("token=").nth(1).unwrap().to_string();
+    assert!(invited.get("inviteUrl").is_none(), "invitation link must not be exposed: {invited}");
+    let invite_url = taskcraft::routes::auth::user_link(&app.state, uuid::Uuid::parse_str(&invited_id).unwrap(), "invite").await.unwrap();
+    let invite_token = invite_url.split("token=").nth(1).unwrap().to_string();
     idp.sign_in_as(person("user-1", "SSO.User@acme.test", "Sso User"));
     let b = browser();
     let end = sign_in(&app, &b, "oidc", "/projects?view=all").await;
@@ -439,6 +441,7 @@ async fn password_sign_in_can_be_turned_off() {
     let app = spawn_with(|c| {
         c.sso.auth_providers = Some(providers.to_string());
         c.sso.disable_password_login = true;
+        c.smtp_url = Some("smtp://127.0.0.1:9".into());
     })
     .await;
     // the first-run setup still asks for a password and signs the owner in
@@ -451,7 +454,9 @@ async fn password_sign_in_can_be_turned_off() {
     assert_eq!(s, 400);
     // invitations are accepted by signing in with the provider, not with a password
     let invited = post(&owner, app.url("/users"), json!({"name": "Ina", "email": "ina@acme.test"})).await;
-    let token = invited["inviteUrl"].as_str().unwrap().split("token=").nth(1).unwrap().to_string();
+    assert!(invited.get("inviteUrl").is_none(), "invitation link must not be exposed: {invited}");
+    let invite_url = taskcraft::routes::auth::user_link(&app.state, uuid::Uuid::parse_str(invited["id"].as_str().unwrap()).unwrap(), "invite").await.unwrap();
+    let token = invite_url.split("token=").nth(1).unwrap().to_string();
     let (s, _) = send(&client(), Method::POST, app.url("/auth/link"), json!({"token": token, "password": "password123"})).await;
     assert_eq!(s, 400);
     idp.sign_in_as(person("ina-1", "ina@acme.test", "Ina"));
@@ -498,6 +503,7 @@ async fn passkeys_and_resets_follow_single_sign_on_only() {
     let app = spawn_with(|c| {
         c.sso.auth_providers = Some(providers.to_string());
         c.sso.disable_password_login = true;
+        c.smtp_url = Some("smtp://127.0.0.1:9".into());
     })
     .await;
     let owner = app.setup(false).await;

@@ -78,6 +78,8 @@ pub async fn spawn_with(tweak: impl FnOnce(&mut Config)) -> TestApp {
         wikicraft_url: None,
         wikicraft_token: None,
         sso: Default::default(),
+        resend_api_key: None,
+        resend_api_url: None,
         smtp_url: None,
         mail_from: "PMS <taskcraft@localhost>".into(),
         mail_in: Default::default(),
@@ -156,23 +158,23 @@ impl TestApp {
         c
     }
 
-    /// Creates a user with a password and returns their logged-in client.
+    /// Creates an active user with a fixture password and returns their logged-in client.
     pub async fn user(&self, owner: &reqwest::Client, name: &str, email: &str, role: &str) -> (reqwest::Client, String) {
-        let r: Value = owner
-            .post(self.url("/users"))
-            .json(&json!({"name": name, "email": email, "role": role, "password": "password123"}))
-            .send()
-            .await
-            .unwrap()
-            .json()
+        let r: Value = owner.post(self.url("/users")).json(&json!({"name": name, "email": email, "role": role})).send().await.unwrap().json().await.unwrap();
+        let id = r["id"].as_str().unwrap().to_string();
+        let hash = taskcraft::auth::hash_password("password123".into()).await.unwrap();
+        sqlx::query("UPDATE users SET password_hash = $2, status = 'active', email_verified_at = now(), must_change_password = false WHERE id = $1::uuid")
+            .bind(&id)
+            .bind(hash)
+            .execute(&self.state.db)
             .await
             .unwrap();
-        let id = r["id"].as_str().unwrap().to_string();
+        // fixture users start active immediately; discard the invitation token/email created by POST /users
+        sqlx::query("DELETE FROM user_links WHERE user_id = $1::uuid AND kind = 'invite'").bind(&id).execute(&self.state.db).await.unwrap();
+        sqlx::query("DELETE FROM mail_outbox WHERE lower(to_address) = lower($1) AND purpose = 'invite'").bind(email).execute(&self.state.db).await.unwrap();
         let c = client();
         let r = c.post(self.url("/auth/login")).json(&json!({"email": email, "password": "password123"})).send().await.unwrap();
         assert_eq!(r.status(), 200);
-        // admin-set passwords in fixtures start ready to use (production forces the change)
-        sqlx::query("UPDATE users SET must_change_password = false WHERE lower(email) = lower($1)").bind(email).execute(&self.state.db).await.unwrap();
         (c, id)
     }
 }

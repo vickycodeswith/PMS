@@ -5,11 +5,11 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchPar
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Search, House, FolderKanban, Plus, Moon, Sun, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
-  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen,
+  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen, ChevronDown, Check,
 } from 'lucide-react'
 import { Boxes, FlaskConical } from 'lucide-react'
 import { api, ago, type Announcement, type Notification, type SavedView } from '../api'
-import { Avatar, BotAvatar, Logo, Popover, useFeature, useMe, useProject, useProjects, useHotkeys } from '../ui'
+import { ActiveOrgProvider, Avatar, BotAvatar, Logo, Popover, useActiveOrg, useCustomers, useFeature, useMe, useProject, useProjects, useHotkeys, useToast } from '../ui'
 import { ProjectIcon } from '../icons'
 import CreateIssue, { type CreateDefaults } from './CreateIssue'
 import CommandPalette from './CommandPalette'
@@ -37,7 +37,7 @@ export function useOpenIssue() {
 
 export function toggleTheme() {
   const cur = document.documentElement.dataset.theme
-  const isDark = cur === 'dark' || (!cur && matchMedia('(prefers-color-scheme: dark)').matches)
+  const isDark = cur !== 'light' && cur !== 'contrast'
   const next = isDark ? 'light' : 'dark'
   document.documentElement.dataset.theme = next
   try {
@@ -99,14 +99,12 @@ export default function Layout() {
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const cur = document.documentElement.dataset.theme
-    if (cur === 'dark') return 'dark'
-    if (cur === 'light' || cur === 'contrast') return 'light'
-    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    return cur === 'light' || cur === 'contrast' ? 'light' : 'dark'
   })
   useEffect(() => {
     const obs = new MutationObserver(() => {
       const cur = document.documentElement.dataset.theme
-      setTheme(cur === 'dark' || (!cur && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light')
+      setTheme(cur === 'light' || cur === 'contrast' ? 'light' : 'dark')
     })
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => obs.disconnect()
@@ -118,6 +116,7 @@ export default function Layout() {
   }
 
   return (
+    <ActiveOrgProvider>
     <CreateCtx.Provider value={startCreate}>
      <TransitionProvider>
       <div className={`shell ${mobileOpen ? 'sidebar-open' : ''}`}>
@@ -126,8 +125,8 @@ export default function Layout() {
             <button className="icon-btn mobile-only topbar-icon-btn" onClick={() => setMobileOpen((o) => !o)} aria-label={t('Menu')}>
               <Menu size={18} />
             </button>
-            <Link to="/" className="logo-link" aria-label={me.data?.workspace?.name ?? 'PMS'}>
-              <Logo name={me.data?.workspace?.name ?? 'PMS'} src={me.data?.workspace?.logo ?? undefined} />
+            <Link to="/" className="logo-link" aria-label="PMS">
+              <Logo name="PMS" src={me.data?.workspace?.logo ?? undefined} />
             </Link>
           </div>
 
@@ -139,6 +138,8 @@ export default function Layout() {
               <span className="kbd">Ctrl K</span>
             </button>
           </div>
+
+          <OrgSwitcher canCreate={user?.role !== 'guest'} />
 
           <div className="topbar-actions">
             <button type="button" className="btn btn-primary create-btn" onClick={() => startCreate()} title={t('Create issue (C)')}>
@@ -193,7 +194,7 @@ export default function Layout() {
               <NavLink to="/dashboards" className="nav-item"><LayoutDashboard size={16} /> <span className="nav-label">{t('Dashboards')}</span></NavLink>
               <NavLink to="/portfolio" className="nav-item"><Briefcase size={16} /> <span className="nav-label">{t('Portfolio')}</span></NavLink>
               {timeTracking && <NavLink to="/timesheet" className="nav-item"><Timer size={16} /> <span className="nav-label">{t('Timesheet')}</span></NavLink>}
-              <NavLink to="/meetings" className="nav-item"><NotebookPen size={16} /> <span className="nav-label">{t('Meetings & minutes')}</span></NavLink>
+              <NavLink to="/meetings" className="nav-item"><NotebookPen size={16} /> <span className="nav-label">MoM</span></NavLink>
               <NavLink to="/people" className="nav-item"><Users size={16} /> <span className="nav-label">{t('People & teams')}</span></NavLink>
               {assetsOn && user?.role !== 'guest' && <NavLink to="/assets" className="nav-item"><Boxes size={16} /> <span className="nav-label">{t('Assets')}</span></NavLink>}
               {(portal || timeTracking) && user?.role !== 'guest' && <NavLink to="/organizations" className="nav-item"><Building2 size={16} /> <span className="nav-label">{t('Organizations')}</span></NavLink>}
@@ -241,6 +242,117 @@ export default function Layout() {
       </div>
      </TransitionProvider>
     </CreateCtx.Provider>
+    </ActiveOrgProvider>
+  )
+}
+
+function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
+  const { orgId, setOrgId } = useActiveOrg()
+  const orgs = useCustomers()
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [el, setEl] = useState<HTMLButtonElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [newName, setNewName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const list = (orgs.data ?? []).filter((o) => !o.archived)
+  const active = list.find((o) => o.id === orgId) ?? null
+  useEffect(() => {
+    if (orgs.data && orgId && !list.some((o) => o.id === orgId)) {
+      setOrgId(null)
+    }
+  }, [orgs.data, orgId, list, setOrgId])
+  const needle = q.trim().toLowerCase()
+  const filtered = list.filter((o) => !needle || o.name.toLowerCase().includes(needle))
+  const close = useCallback(() => {
+    setOpen(false)
+    setQ('')
+  }, [])
+  const createOrg = async () => {
+    const name = newName.trim()
+    if (!name) return
+    setCreating(true)
+    try {
+      const created = await api.post<{ id: string; name: string }>('/organizations', { name })
+      await qc.invalidateQueries({ queryKey: ['organizations'] })
+      setOrgId(created.id)
+      setNewName('')
+      toast(`Organization "${created.name}" created`)
+      close()
+    } catch (e) {
+      toast((e as Error).message)
+    } finally {
+      setCreating(false)
+    }
+  }
+  if (!canCreate && list.length === 0) return null
+  return (
+    <>
+      <button
+        ref={setEl}
+        type="button"
+        className="org-switcher-btn"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title={active ? `Organization: ${active.name}` : 'Organization: All organizations'}
+      >
+        <Building2 size={15} aria-hidden />
+        <span className="sr-only">Organization: </span>
+        <span className="org-switcher-name">{active ? active.name : 'All organizations'}</span>
+        <ChevronDown size={14} aria-hidden />
+      </button>
+      {open && (
+        <Popover anchor={el} onClose={close} align="end" width={280}>
+          <div className="org-switcher-panel">
+            <input
+              className="input org-switcher-search"
+              placeholder="Search organizations…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              autoFocus
+              aria-label="Search organizations"
+            />
+            <div className="org-switcher-list" role="listbox" aria-label="Organizations">
+              <button
+                type="button"
+                className={`org-switcher-item ${!orgId ? 'active' : ''}`}
+                onClick={() => { setOrgId(null); close() }}
+              >
+                <span style={{ flex: 1 }}>All organizations</span>
+                {!orgId && <Check size={14} />}
+              </button>
+              {filtered.map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  className={`org-switcher-item ${orgId === o.id ? 'active' : ''}`}
+                  onClick={() => { setOrgId(o.id); close() }}
+                >
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</span>
+                  {orgId === o.id && <Check size={14} />}
+                </button>
+              ))}
+              {filtered.length === 0 && <div className="menu-empty">No matching organizations</div>}
+            </div>
+            {canCreate && (
+              <div className="org-switcher-create">
+                <input
+                  className="input org-switcher-search"
+                  placeholder="New organization…"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); createOrg() } }}
+                />
+                <button type="button" className="btn btn-primary btn-sm" disabled={creating || !newName.trim()} onClick={createOrg}>
+                  Add
+                </button>
+              </div>
+            )}
+          </div>
+        </Popover>
+      )}
+    </>
   )
 }
 
@@ -308,6 +420,7 @@ function Notifications() {
   const [el, setEl] = useState<HTMLButtonElement | null>(null)
   const [open, setOpen] = useState(false)
   const qc = useQueryClient()
+  const nav = useNavigate()
   const openIssue = useOpenIssue()
   const n = useQuery({ queryKey: ['notifications'], queryFn: () => api.get<{ unread: number; items: Notification[] }>('/notifications'), refetchInterval: 120_000 })
   const close = useCallback(() => setOpen(false), [])
@@ -322,6 +435,14 @@ function Notifications() {
         return t('{who} commented', { who })
       case 'status':
         return t('{who} moved it to {to}', { who, to: x.data.to ?? '' })
+      case 'meeting_invited':
+        return `${who} invited you to a meeting`
+      case 'meeting_updated':
+        return `${who} updated a meeting`
+      case 'meeting_tagged':
+        return `${who} tagged you on MoM`
+      case 'mom_contribution':
+        return `${who} added a MoM contribution`
       case 'automation':
         return x.data.message || t('A rule needs your attention')
       case 'sla':
@@ -368,16 +489,29 @@ function Notifications() {
                   await api.post('/notifications/read', { ids: [x.id] })
                   qc.invalidateQueries({ queryKey: ['notifications'] })
                 }
-                openIssue(x.data.key)
+                if (x.data.meetingId) {
+                  nav(x.data.url || `/meetings/${x.data.meetingId}`)
+                } else if (x.data.key) {
+                  openIssue(x.data.key)
+                }
               }}
             >
               {x.actor ? <Avatar name={x.actor.name} id={x.actor.id} size={26} /> : <BotAvatar size={26} />}
               <span style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontWeight: x.read ? 400 : 600 }}>{text(x)}</div>
                 <div className="small" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span className="issue-key">{x.data.key}</span> {x.data.title}
+                  {x.data.key && <span className="issue-key">{x.data.key} </span>}{x.data.title}
                 </div>
-                {x.data.excerpt && <div className="mi-desc" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{x.data.excerpt}</div>}
+                {x.data.meetingId && (
+                  <div className="mi-desc">
+                    {[x.data.date, x.data.startTime && x.data.endTime ? `${x.data.startTime}–${x.data.endTime}` : null, x.data.roomNumber ? `Room ${x.data.roomNumber}` : null, x.data.organization].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+                {(x.data.excerpt || (x.data.meetingId && x.data.message)) && (
+                  <div className="mi-desc" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {x.data.excerpt ?? x.data.message}
+                  </div>
+                )}
                 <div className="mi-desc">{ago(x.createdAt)}</div>
               </span>
               {!x.read && <span className="dot" style={{ background: 'var(--accent)', marginTop: 8 }} />}

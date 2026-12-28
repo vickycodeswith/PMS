@@ -62,15 +62,46 @@ export function useProject(key: string | undefined) {
   return useQuery({ queryKey: ['project', key?.toUpperCase()], queryFn: () => api.get<Project>(`/projects/${encodeURIComponent(key!)}`), enabled: !!key, staleTime: 60_000 })
 }
 
+const ACTIVE_ORG_KEY = 'pms-active-org'
+
+export interface ActiveOrgState {
+  orgId: string | null
+  setOrgId: (id: string | null) => void
+}
+
+const ActiveOrgCtx = createContext<ActiveOrgState>({ orgId: null, setOrgId: () => {} })
+
+export function ActiveOrgProvider({ children }: { children: ReactNode }) {
+  const [orgId, setOrgIdState] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_ORG_KEY) || null
+    } catch {
+      return null
+    }
+  })
+  const setOrgId = useCallback((id: string | null) => {
+    setOrgIdState(id)
+    try {
+      if (id) localStorage.setItem(ACTIVE_ORG_KEY, id)
+      else localStorage.removeItem(ACTIVE_ORG_KEY)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+  return <ActiveOrgCtx.Provider value={{ orgId, setOrgId }}>{children}</ActiveOrgCtx.Provider>
+}
+
+export const useActiveOrg = () => useContext(ActiveOrgCtx)
+
 export function Logo({ name, src }: { name?: string; src?: string }) {
   return (
     <span className="logo">
       {src ? <img className="ws-logo" src={src} alt="" /> : (
         <svg viewBox="0 0 32 32" aria-hidden>
-          <rect width="32" height="32" rx="7" fill="var(--accent)" />
-          <rect x="7" y="8" width="5" height="16" rx="1.5" fill="#fff" />
-          <rect x="13.5" y="8" width="5" height="11" rx="1.5" fill="#fff" opacity=".85" />
-          <rect x="20" y="8" width="5" height="7" rx="1.5" fill="#fff" opacity=".7" />
+          <rect width="32" height="32" rx="6" fill="var(--accent)" />
+          <rect x="7" y="8" width="5" height="16" rx="1" fill="#fff" />
+          <rect x="13.5" y="8" width="5" height="11" rx="1" fill="#fff" opacity=".9" />
+          <rect x="20" y="8" width="5" height="7" rx="1" fill="#fff" opacity=".8" />
         </svg>
       )}
       <span className="logo-text">{name ?? 'PMS'}</span>

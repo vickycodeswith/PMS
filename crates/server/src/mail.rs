@@ -1,5 +1,5 @@
-//! Outgoing e-mail over SMTP (`_PROTECT_TASKCRAFT_SMTP_URL_`): invitations, password resets and
-//! notification e-mails.
+//! Outgoing e-mail over Resend HTTP API (`TASKCRAFT_RESEND_API_KEY`) or SMTP (`TASKCRAFT_SMTP_URL`):
+//! invitations, password resets and notification e-mails.
 //!
 //! Mails go into the `mail_outbox` table and a worker on every replica sends them (rows are
 //! leased with `FOR UPDATE SKIP LOCKED`, failures retried with backoff), so a request never waits
@@ -87,25 +87,132 @@ pub fn parse_smtp_url(url: &str) -> Result<SmtpTarget, String> {
     Ok(SmtpTarget { host: host.to_string(), port: u.port().unwrap_or(default_port), security, user })
 }
 
+/// Official Resend HTTP API endpoint for sending e-mail.
+pub const RESEND_API_URL: &str = "https://api.resend.com/emails";
+
+#[derive(Clone)]
+struct ResendTransport {
+    client: reqwest::Client,
+    endpoint: String,
+    host: String,
+    api_key: String,
+}
+
+impl ResendTransport {
+    fn new(api_key: &str, endpoint: &str) -> anyhow::Result<Self> {
+        let key = api_key.trim();
+        if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(anyhow::anyhow!("invalid TASKCRAFT_RESEND_API_KEY: must not contain whitespace or control characters"));
+        }
+        let parsed = reqwest::Url::parse(endpoint.trim()).map_err(|e| anyhow::anyhow!("invalid Resend API endpoint: {e}"))?;
+        if !matches!(parsed.scheme(), "https" | "http") {
+            return Err(anyhow::anyhow!("invalid Resend API endpoint scheme: {}", parsed.scheme()));
+        }
+        let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or_else(|| anyhow::anyhow!("invalid Resend API endpoint: missing host"))?.to_string();
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("TaskCraft/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self { client, endpoint: parsed.to_string(), host, api_key: key.to_string() })
+    }
+
+    fn label(&self) -> String {
+        format!("Resend HTTP API ({})", self.host)
+    }
+
+    fn sanitize(&self, raw: &str) -> String {
+        let scrubbed = raw.replace(&self.api_key, "[redacted]");
+        let one_line: String = scrubbed.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        excerpt(one_line.trim(), 300)
+    }
+
+    async fn send(&self, from: &Mailbox, to: &Mailbox, subject: &str, text: &str, html: Option<&str>, h: &Headers) -> anyhow::Result<()> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("from".into(), Value::String(from.to_string()));
+        payload.insert("to".into(), Value::Array(vec![Value::String(to.to_string())]));
+        payload.insert("subject".into(), Value::String(header_text(subject)));
+        payload.insert("text".into(), Value::String(text.to_string()));
+        if let Some(html_body) = html {
+            payload.insert("html".into(), Value::String(html_body.to_string()));
+        }
+        if let Some(r) = h.reply_to.as_deref().and_then(|r| r.parse::<Mailbox>().ok()) {
+            payload.insert("reply_to".into(), Value::String(r.to_string()));
+        }
+        let mut headers = serde_json::Map::new();
+        if let Some(id) = &h.message_id {
+            headers.insert("Message-ID".into(), Value::String(header_text(id)));
+        }
+        if let Some(id) = &h.in_reply_to {
+            headers.insert("In-Reply-To".into(), Value::String(header_text(id)));
+        }
+        if let Some(ids) = &h.references {
+            headers.insert("References".into(), Value::String(header_text(ids)));
+        }
+        if let Some(a) = &h.auto_submitted {
+            headers.insert("Auto-Submitted".into(), Value::String(header_text(a)));
+        }
+        if !headers.is_empty() {
+            payload.insert("headers".into(), Value::Object(headers));
+        }
+        let resp = self
+            .client
+            .post(&self.endpoint)
+            .bearer_auth(&self.api_key)
+            .json(&Value::Object(payload))
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Resend request failed: {}", self.sanitize(&e.to_string())))?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| {
+                let msg = v.get("message").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty())?;
+                let name = v.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty());
+                Some(match name {
+                    Some(n) => format!("{n}: {msg}"),
+                    None => msg.to_string(),
+                })
+            })
+            .unwrap_or_else(|| if body.trim().is_empty() { status.canonical_reason().unwrap_or("request rejected").to_string() } else { body });
+        Err(anyhow::anyhow!("Resend HTTP {}: {}", status.as_u16(), self.sanitize(&detail)))
+    }
+}
+
+enum MailTransport {
+    Resend(ResendTransport),
+    Smtp { transport: AsyncSmtpTransport<Tokio1Executor>, target: SmtpTarget },
+}
+
 pub struct Mailer {
-    transport: Option<AsyncSmtpTransport<Tokio1Executor>>,
-    target: Option<SmtpTarget>,
+    transport: Option<MailTransport>,
     from: Mailbox,
 }
 
 impl Mailer {
-    /// Without `_PROTECT_TASKCRAFT_SMTP_URL_` the mailer is disabled (nothing is queued or sent).
+    /// Without `TASKCRAFT_RESEND_API_KEY` or `TASKCRAFT_SMTP_URL` the mailer is disabled (nothing
+    /// is queued or sent). When both are set, Resend HTTP API takes precedence.
     pub fn new(config: &Config) -> anyhow::Result<Self> {
-        let from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_MAIL_FROM_ {:?}: {e}", config.mail_from))?;
+        let from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_MAIL_FROM {:?}: {e}", config.mail_from))?;
+        if let Some(key) = config.resend_api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            let endpoint = config.resend_api_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).unwrap_or(RESEND_API_URL);
+            let resend = ResendTransport::new(key, endpoint)?;
+            return Ok(Self { transport: Some(MailTransport::Resend(resend)), from });
+        }
         let Some(url) = config.smtp_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
-            return Ok(Self { transport: None, target: None, from });
+            return Ok(Self { transport: None, from });
         };
-        let target = parse_smtp_url(url).map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_SMTP_URL_: {e}"))?;
+        let target = parse_smtp_url(url).map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?;
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
-            .map_err(|e| anyhow::anyhow!("invalid _PROTECT_TASKCRAFT_SMTP_URL_: {e}"))?
+            .map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?
             .timeout(Some(Duration::from_secs(20)))
             .build();
-        Ok(Self { transport: Some(transport), target: Some(target), from })
+        Ok(Self { transport: Some(MailTransport::Smtp { transport, target }), from })
     }
 
     pub fn enabled(&self) -> bool {
@@ -117,7 +224,19 @@ impl Mailer {
     }
 
     pub fn target(&self) -> Option<&SmtpTarget> {
-        self.target.as_ref()
+        match self.transport.as_ref() {
+            Some(MailTransport::Smtp { target, .. }) => Some(target),
+            _ => None,
+        }
+    }
+
+    /// Human-readable description of the active outgoing mail transport (never includes secrets).
+    pub fn server(&self) -> Option<String> {
+        match self.transport.as_ref() {
+            Some(MailTransport::Resend(r)) => Some(r.label()),
+            Some(MailTransport::Smtp { target, .. }) => Some(target.to_string()),
+            None => None,
+        }
     }
 
     /// The address e-mails come from (lower case), e.g. to recognize our own e-mails coming back.
@@ -148,34 +267,39 @@ impl Mailer {
 
     /// Sends right away, with threading and reply headers.
     pub async fn send_with(&self, to: &str, subject: &str, text: &str, html: Option<&str>, h: &Headers) -> anyhow::Result<()> {
-        let transport = self.transport.as_ref().ok_or_else(|| anyhow::anyhow!("e-mail is not configured (_PROTECT_TASKCRAFT_SMTP_URL_)"))?;
+        let transport = self.transport.as_ref().ok_or_else(|| anyhow::anyhow!("e-mail is not configured (TASKCRAFT_RESEND_API_KEY or TASKCRAFT_SMTP_URL)"))?;
         let to: Mailbox = to.parse().map_err(|e| anyhow::anyhow!("invalid recipient {to:?}: {e}"))?;
         let from = match h.from_name.as_deref().map(header_text).filter(|n| !n.is_empty()) {
             Some(name) => Mailbox::new(Some(name), self.from.email.clone()),
             None => self.from.clone(),
         };
-        let mut builder = Message::builder().from(from).to(to).subject(header_text(subject));
-        if let Some(id) = &h.message_id {
-            builder = builder.message_id(Some(header_text(id)));
+        match transport {
+            MailTransport::Resend(r) => r.send(&from, &to, subject, text, html, h).await,
+            MailTransport::Smtp { transport, .. } => {
+                let mut builder = Message::builder().from(from).to(to).subject(header_text(subject));
+                if let Some(id) = &h.message_id {
+                    builder = builder.message_id(Some(header_text(id)));
+                }
+                if let Some(id) = &h.in_reply_to {
+                    builder = builder.in_reply_to(header_text(id));
+                }
+                if let Some(ids) = &h.references {
+                    builder = builder.references(header_text(ids));
+                }
+                if let Some(r) = h.reply_to.as_deref().and_then(|r| r.parse::<Mailbox>().ok()) {
+                    builder = builder.reply_to(r);
+                }
+                if let Some(a) = &h.auto_submitted {
+                    builder = builder.raw_header(HeaderValue::new(HeaderName::new_from_ascii_str("Auto-Submitted"), header_text(a)));
+                }
+                let msg = match html {
+                    Some(h) => builder.multipart(MultiPart::alternative_plain_html(text.to_string(), h.to_string()))?,
+                    None => builder.header(ContentType::TEXT_PLAIN).body(text.to_string())?,
+                };
+                transport.send(msg).await?;
+                Ok(())
+            }
         }
-        if let Some(id) = &h.in_reply_to {
-            builder = builder.in_reply_to(header_text(id));
-        }
-        if let Some(ids) = &h.references {
-            builder = builder.references(header_text(ids));
-        }
-        if let Some(r) = h.reply_to.as_deref().and_then(|r| r.parse::<Mailbox>().ok()) {
-            builder = builder.reply_to(r);
-        }
-        if let Some(a) = &h.auto_submitted {
-            builder = builder.raw_header(HeaderValue::new(HeaderName::new_from_ascii_str("Auto-Submitted"), header_text(a)));
-        }
-        let msg = match html {
-            Some(h) => builder.multipart(MultiPart::alternative_plain_html(text.to_string(), h.to_string()))?,
-            None => builder.header(ContentType::TEXT_PLAIN).body(text.to_string())?,
-        };
-        transport.send(msg).await?;
-        Ok(())
     }
 }
 
@@ -228,7 +352,7 @@ pub struct Mail {
     pub purpose: &'static str,
 }
 
-async fn insert<'e>(db: impl sqlx::PgExecutor<'e>, m: &Mail, headers: Option<&Headers>) -> sqlx::Result<()> {
+pub(crate) async fn insert<'e>(db: impl sqlx::PgExecutor<'e>, m: &Mail, headers: Option<&Headers>) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO mail_outbox (id, to_address, subject, body_text, body_html, purpose, headers) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(new_id())
         .bind(&m.to)
@@ -257,7 +381,8 @@ pub async fn queue_with(state: &AppState, mail: &Mail, headers: Option<&Headers>
     Ok(true)
 }
 
-/// Starts this replica's mail worker (outbox and notification e-mails); does nothing without SMTP.
+/// Starts this replica's mail worker (outbox and notification e-mails); does nothing when
+/// outgoing e-mail isn't configured.
 pub fn spawn_worker(state: &AppState) {
     if !state.mailer.enabled() {
         return;
@@ -867,11 +992,31 @@ mod tests {
         let m = Mailer::new(&config).unwrap();
         assert!(m.enabled());
         assert_eq!(m.target().unwrap().to_string(), "mail.example.com:587 (STARTTLS)");
-        config.smtp_url = Some("imap://mail.example.com".into());
+        assert_eq!(m.server().as_deref(), Some("mail.example.com:587 (STARTTLS)"));
+        // whitespace-only Resend key falls back to SMTP
+        config.resend_api_key = Some("   ".into());
+        let m = Mailer::new(&config).unwrap();
+        assert!(m.target().is_some());
+        // Resend API key takes precedence over SMTP when both are set
+        config.resend_api_key = Some("re_test_fake_key".into());
+        config.smtp_url = Some("imap://invalid-when-resend-wins.example.com".into());
+        let m = Mailer::new(&config).unwrap();
+        assert!(m.enabled());
+        assert!(m.target().is_none());
+        assert_eq!(m.server().as_deref(), Some("Resend HTTP API (api.resend.com)"));
+        // invalid Resend key rejected
+        config.resend_api_key = Some("re_bad key\nwith newline".into());
         assert!(Mailer::new(&config).is_err());
+        config.resend_api_key = Some("re_test_fake_key".into());
         config.smtp_url = None;
         config.mail_from = "not an address".into();
         assert!(Mailer::new(&config).is_err());
+        // sanitization scrubs the API key and control characters
+        let rt = ResendTransport::new("re_test_secret_123", RESEND_API_URL).unwrap();
+        let cleaned = rt.sanitize("upstream\nerror re_test_secret_123 here");
+        assert!(!cleaned.contains("re_test_secret_123"));
+        assert!(cleaned.contains("[redacted]"));
+        assert!(!cleaned.contains('\n'));
     }
 
     #[test]

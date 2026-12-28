@@ -46,13 +46,12 @@ export default function App() {
   const loc = useLocation()
   const user = me.data?.user
   const workspace = me.data?.workspace
-  const workspaceName = workspace?.name ?? setup.data?.branding?.name
   const favicon = workspace?.favicon ?? setup.data?.branding?.favicon
   useEffect(() => {
-    document.title = workspaceName || 'PMS'
+    document.title = 'PMS'
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
     if (icon && favicon) icon.href = favicon
-  }, [workspaceName, favicon])
+  }, [favicon])
   // the workspace requires two-factor authentication and this person hasn't set it up yet
   const gate = useTwoFactorGate(!!user && !!me.data?.mustSetUpTwoFactor)
   useLiveUpdates(!!user && !gate.show)

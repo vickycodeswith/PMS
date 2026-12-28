@@ -897,24 +897,48 @@ op("post", "/hrm/import", "importHrm", "Employees & HRM import",
 
 # Meeting Minutes
 op("get", "/meetings", "listMeetings", "Meeting Minutes",
-   "Lists accessible meetings with filters, search and date ranges.",
+   "Lists accessible meetings with filters, search, sorting, organization scope and date ranges.",
    res=ok(arr(anyobj)))
+
+op("get", "/meetings/availability", "meetingAvailability", "Meeting Minutes",
+   "Lists active workspace employees (enriched with HR profiles), meeting conflict availability and booked rooms for a time slot.",
+   res=ok(anyobj))
 
 op("post", "/meetings", "createMeeting", "Meeting Minutes",
    "Creates a project meeting or a general company meeting.",
    req=body(anyobj), res=created(anyobj))
 
 op("get", "/meetings/{id}", "getMeeting", "Meeting Minutes",
-   "Returns meeting details, participants, discussions, decisions, actions, attachments and history.",
+   "Returns meeting details, organization, room, participants, MoM discussions, contributions, decisions, actions, attachments and history.",
    res=ok(anyobj), pp={"id": (uuid, "meeting id")})
 
 op("patch", "/meetings/{id}", "updateMeeting", "Meeting Minutes",
-   "Partially updates meeting details, timing, status, organizer or project association.",
+   "Partially updates meeting details, organization, room, timing, status, organizer or project association.",
    req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id")})
 
 op("delete", "/meetings/{id}", "deleteMeeting", "Meeting Minutes",
    "Deletes a meeting and its notebook while retaining an audit record.",
    res=NO, pp={"id": (uuid, "meeting id")})
+
+op("put", "/meetings/{id}/mom", "saveMeetingMom", "Meeting Minutes",
+   "Atomically saves the structured Minutes of Meeting (MoM) table, involved members, optional notes and video recording link.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("post", "/meetings/{id}/mom/members", "tagMomMembers", "Meeting Minutes",
+   "Tags additional members after a meeting without altering existing attendance records.",
+   req=body(anyobj), res=ok(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("post", "/meetings/{id}/contributions", "createMeetingContribution", "Meeting Minutes",
+   "Adds a post-meeting contribution by an involved member without modifying the organizer's MoM.",
+   req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/contributions/{contribution_id}", "updateMeetingContribution", "Meeting Minutes",
+   "Updates a post-meeting contribution (author, organizer or administrator only).",
+   req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id"), "contribution_id": (uuid, "contribution id")})
+
+op("delete", "/meetings/{id}/contributions/{contribution_id}", "deleteMeetingContribution", "Meeting Minutes",
+   "Deletes a post-meeting contribution (author, organizer or administrator only).",
+   res=NO, pp={"id": (uuid, "meeting id"), "contribution_id": (uuid, "contribution id")})
 
 op("put", "/meetings/{id}/participants", "setParticipants", "Meeting Minutes",
    "Sets the meeting participant list while preserving existing attendance.",

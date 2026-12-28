@@ -252,9 +252,11 @@ export function Register() {
 /** `/verify-email?token=…`: activates a pending self-registration. */
 export function VerifyEmail() {
   const loc = useLocation()
-  const token = new URLSearchParams(loc.search).get('token') ?? ''
-  const [phase, setPhase] = useState<'verifying' | 'ok' | 'error'>(token ? 'verifying' : 'error')
-  const [err, setErr] = useState(token ? '' : t('This verification link is incomplete.'))
+  const setup = useSetup()
+  const mail = setup.data?.mail !== false
+  const token = (new URLSearchParams(loc.search).get('token') ?? '').trim()
+  const [phase, setPhase] = useState<'idle' | 'verifying' | 'ok' | 'error'>(token ? 'verifying' : 'idle')
+  const [err, setErr] = useState('')
   const [email, setEmail] = useState('')
   const [resending, setResending] = useState(false)
   const [resent, setResent] = useState(false)
@@ -280,6 +282,12 @@ export function VerifyEmail() {
             <p className="muted">{t('One moment while we activate your account.')}</p>
           </>
         )}
+        {phase === 'idle' && (
+          <>
+            <h1>{t('Verify your e-mail')}</h1>
+            <p className="muted">{mail ? t('Open the link from your verification e-mail, or enter your e-mail address below to request a new one.') : t('Automatic e-mail delivery is not configured on this server. Ask an administrator for your verification link.')}</p>
+          </>
+        )}
         {phase === 'ok' && (
           <>
             <h1>{t('E-mail verified')}</h1>
@@ -294,13 +302,14 @@ export function VerifyEmail() {
             <p className="muted">{t('Verification links work once for 24 hours. Enter your e-mail address to ask for a new one.')}</p>
           </>
         )}
-        {phase !== 'ok' && (
+        {phase !== 'ok' && mail && (
           <form
             onSubmit={async (e) => {
               e.preventDefault()
               if (!email.trim()) return
               setResending(true)
               setResent(false)
+              setErr('')
               try {
                 await api.post('/auth/resend-verification', { email: email.trim() })
                 setResent(true)
@@ -315,9 +324,13 @@ export function VerifyEmail() {
               <label htmlFor="ver-email">{t('E-mail')}</label>
               <input id="ver-email" type="email" className="input" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
             </div>
+            {phase === 'idle' && err && <p className="error-text" role="alert">{err}</p>}
             {resent && <p className="small muted" role="status">{t('If the account is waiting for verification, a new link is on its way.')}</p>}
             <button className="btn" type="submit" disabled={resending || !email.trim()}>{resending ? t('Sending…') : t('Resend verification e-mail')}</button>
           </form>
+        )}
+        {phase !== 'ok' && !mail && (
+          <p className="faint small">{t('E-mail delivery is not configured on this server; an administrator can share your verification link.')}</p>
         )}
         <p className="small" style={{ marginBottom: 0 }}><Link to="/login">{t('Back to log in')}</Link></p>
       </div>
@@ -373,13 +386,19 @@ export function ForgotPassword() {
 
 /** Invitation and password-reset links. */
 export function Welcome() {
-  const token = new URLSearchParams(location.search).get('token') ?? ''
-  const info = useQuery({ queryKey: ['link', token], queryFn: () => api.get<{ kind: 'invite' | 'reset'; name: string; email: string; workspace: string; role: string }>(`/auth/link?token=${encodeURIComponent(token)}`), retry: false })
+  const token = (new URLSearchParams(location.search).get('token') ?? '').trim()
+  const info = useQuery({
+    queryKey: ['link', token],
+    queryFn: () => api.get<{ kind: 'invite' | 'reset'; name: string; email: string; workspace: string; role: string }>(`/auth/link?token=${encodeURIComponent(token)}`),
+    enabled: !!token,
+    retry: false,
+  })
   const sso = useSignInOptions()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const weak = password ? validateStrongPassword(password) : null
   const mismatch = confirm.length > 0 && password !== confirm
   const invite = info.data?.kind === 'invite'
   return (
@@ -389,7 +408,8 @@ export function Welcome() {
         onSubmit={async (e) => {
           e.preventDefault()
           setErr('')
-          if (password.length < 8) return setErr(t('The password must be at least 8 characters.'))
+          const problem = validateStrongPassword(password)
+          if (problem) return setErr(t(problem))
           if (password !== confirm) return setErr(t('The passwords don’t match.'))
           const fd = new FormData(e.currentTarget)
           setBusy(true)
@@ -409,7 +429,13 @@ export function Welcome() {
         }}
       >
         <SignInBrand />
-        {info.error ? (
+        {!token ? (
+          <>
+            <h1>{t('This link doesn’t work')}</h1>
+            <p className="muted">{t('This invitation link is incomplete. Open the full link from your e-mail or ask an administrator to resend it.')}</p>
+            <a className="btn" href="/login">{t('Go to log in')}</a>
+          </>
+        ) : info.error ? (
           <>
             <h1>{t('This link doesn’t work')}</h1>
             <p className="muted">{(info.error as Error).message}</p>
@@ -434,8 +460,8 @@ export function Welcome() {
             )}
             <div className="field">
               <label htmlFor="pw">{t('Password')}</label>
-              <PasswordInput id="pw" required minLength={8} autoFocus autoComplete="new-password" value={password} onChange={setPassword} />
-              <span className="field-hint">{t('At least 8 characters. Use letters and numbers or symbols for a stronger password.')}</span>
+              <PasswordInput id="pw" required minLength={8} autoFocus autoComplete="new-password" value={password} onChange={setPassword} aria-invalid={!!weak} />
+              {weak ? <span className="field-hint st-hint-danger">{t(weak)}</span> : <span className="field-hint">{t('At least 8 characters, with letters and numbers or symbols.')}</span>}
             </div>
             <div className="field">
               <label htmlFor="pw2">{t('Confirm password')}</label>
@@ -443,7 +469,7 @@ export function Welcome() {
               {mismatch && <span className="field-hint st-hint-danger">{t('The passwords don’t match.')}</span>}
             </div>
             {err && <p className="error-text" role="alert">{err}</p>}
-            <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy || mismatch || password.length < 8 || confirm.length < 8}>{invite ? t('Join') : t('Save password')}</button>
+            <button className="btn btn-primary" style={{ width: '100%' }} disabled={busy || !!weak || mismatch || !password || !confirm}>{invite ? t('Join') : t('Save password')}</button>
           </>
         ) : null}
       </form>

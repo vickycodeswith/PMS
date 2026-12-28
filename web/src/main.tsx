@@ -9,9 +9,9 @@ import { chooseLanguage, loadLanguage, rememberedLanguage } from './i18n'
 
 try {
   const theme = localStorage.getItem('tc-theme')
-  if (theme) document.documentElement.dataset.theme = theme
+  document.documentElement.dataset.theme = theme || 'dark'
 } catch {
-  /* storage unavailable */
+  document.documentElement.dataset.theme = 'dark'
 }
 
 // the language first, then the app: labels defined when modules load are translated too. The

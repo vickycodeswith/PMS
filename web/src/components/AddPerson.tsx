@@ -1,11 +1,10 @@
 import { t } from '../i18n'
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Check, Copy, ExternalLink, Mail, Users } from 'lucide-react'
-import { api, gmailComposeUrl, validateStrongPassword, type InvitationContent } from '../api'
-import { Modal, PasswordInput, useSetup, useToast } from '../ui'
+import { Check, Copy, ExternalLink, Mail } from 'lucide-react'
+import { api, gmailComposeUrl, type InvitationContent } from '../api'
+import { Modal, useSetup, useToast } from '../ui'
 import { CopyField, copyText } from '../pages/Settings'
-import { useSignInOptions } from './Sso'
 import './AddPerson.css'
 
 const ROLES: { id: 'admin' | 'member' | 'guest'; label: () => string; desc: () => string }[] = [
@@ -23,9 +22,10 @@ interface TeamOption {
 
 interface CreatedResponse {
   id: string
-  inviteUrl?: string | null
+  status?: string
   emailed?: boolean
-  invitation?: InvitationContent | null
+  expiresAt?: string | null
+  mailError?: string | null
 }
 
 function fallbackInvitation(to: string, name: string, workspace: string, role: string, url: string): InvitationContent {
@@ -182,86 +182,61 @@ export function LinkResult({
   )
 }
 
-/** Add a person from Administration → Users or People & teams. */
+/** Add a person from Administration → Users or People & teams (invitation e-mail only). */
 export function AddPerson({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const toast = useToast()
   const setup = useSetup()
-  const passwords = useSignInOptions().data?.passwordLogin !== false
   const teams = useQuery({ queryKey: ['teams'], queryFn: () => api.get<TeamOption[]>('/teams'), staleTime: 60_000 })
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<'admin' | 'member' | 'guest'>('member')
   const [teamIds, setTeamIds] = useState<string[]>([])
-  const [mode, setMode] = useState<'invite' | 'password'>(passwords ? 'invite' : 'invite')
-  const [password, setPassword] = useState('')
-  const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [result, setResult] = useState<{ name: string; email: string; url: string; invitation?: InvitationContent | null; emailed: boolean } | null>(null)
-  const weak = password ? validateStrongPassword(password) : null
-  const mismatch = confirm.length > 0 && password !== confirm
-  const mail = !!setup.data?.mail
+  const [notSent, setNotSent] = useState<{ email: string; message: string } | null>(null)
+  const mail = setup.data?.mail !== false
   const toggleTeam = (id: string) => setTeamIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
   const submit = async (e?: FormEvent) => {
     e?.preventDefault()
     if (!name.trim() || !email.trim()) return setErr(t('Full name and e-mail address are required.'))
-    if (mode === 'password') {
-      if (!passwords) return setErr(t('Password sign-in is turned off for this workspace.'))
-      const problem = validateStrongPassword(password)
-      if (problem) return setErr(t(problem))
-      if (password !== confirm) return setErr(t('The passwords don’t match.'))
-    }
     setBusy(true)
     setErr('')
     try {
-      const body: Record<string, unknown> = {
+      const r = await api.post<CreatedResponse>('/users', {
         name: name.trim(),
         email: email.trim(),
         role,
         teamIds,
-        // Manual Gmail invitation workflow: never auto-send SMTP from this form
-        sendEmail: false,
-      }
-      if (mode === 'password') {
-        body.password = password
-        body.confirmPassword = confirm
-      }
-      const r = await api.post<CreatedResponse>('/users', body)
+      })
       onCreated()
-      if (mode === 'invite') {
-        const url = r.inviteUrl ?? r.invitation?.url ?? ''
-        if (!url) {
-          toast(t('Invitation created'))
-          onClose()
-          return
-        }
-        setResult({ name: name.trim(), email: email.trim(), url, invitation: r.invitation, emailed: !!r.emailed })
-      } else {
-        toast(t('{name} can sign in now with their e-mail and password. They’ll choose a new password at first sign-in.', { name: name.trim() }))
+      if (r.emailed) {
+        toast(t('Invitation e-mail queued for {email}', { email: email.trim() }))
         onClose()
+        return
       }
+      setNotSent({
+        email: email.trim(),
+        message: r.mailError ?? t('E-mail delivery is not configured on this server; configure SMTP and use Resend invitation.'),
+      })
     } catch (e) {
       setErr((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
-  if (result) {
+  if (notSent) {
     return (
       <Modal
-        title={t('Invitation ready: {name}', { name: result.name })}
+        title={t('Account created — invitation not sent')}
         onClose={onClose}
-        width={640}
+        width={520}
         footer={<button className="btn btn-primary" onClick={onClose}>{t('Done [[close]]')}</button>}
       >
-        <InvitationResult
-          name={result.name}
-          email={result.email}
-          url={result.url}
-          invitation={result.invitation}
-          emailedTo={result.emailed ? result.email : null}
-          workspace={setup.data?.branding?.name ?? 'TaskCraft'}
-        />
+        <div className="adm-link">
+          <p>{t('The account for {email} was created as Invited and cannot sign in until they accept an invitation and set their own password.', { email: notSent.email })}</p>
+          <p className="error-text" role="alert">{notSent.message}</p>
+          <p className="faint small">{t('Once outgoing e-mail is configured, open the actions menu for this person in Administration → Users and click Resend invitation.')}</p>
+        </div>
       </Modal>
     )
   }
@@ -278,9 +253,9 @@ export function AddPerson({ onClose, onCreated }: { onClose: () => void; onCreat
             className="btn btn-primary"
             type="submit"
             form="add-person-form"
-            disabled={busy || !name.trim() || !email.trim() || (mode === 'password' && (!password || !confirm || !!weak || mismatch))}
+            disabled={busy || !name.trim() || !email.trim()}
           >
-            {mode === 'invite' ? t('Create invitation') : t('Create account')}
+            {busy ? t('Sending invitation…') : t('Send invitation')}
           </button>
         </>
       }
@@ -321,51 +296,11 @@ export function AddPerson({ onClose, onCreated }: { onClose: () => void; onCreat
           </div>
           <span className="field-hint">{t('Team members get access to projects shared with the team.')}</span>
         </div>
-        <div className="field">
-          <span className="field-label">{t('How should they join?')}</span>
-          <div className="inv-methods" role="radiogroup" aria-label={t('Invitation method')}>
-            <button type="button" role="radio" aria-checked={mode === 'invite'} className={`inv-method ${mode === 'invite' ? 'on' : ''}`} onClick={() => setMode('invite')}>
-              <strong><Mail size={14} /> {t('Invitation link (send from Gmail)')}</strong>
-              <span className="faint small">{t('Creates a secure, single-use link that expires in 7 days. Copy it or open a pre-filled Gmail draft in a new tab and send it yourself. Nothing is sent automatically.')}</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === 'password'}
-              className={`inv-method ${mode === 'password' ? 'on' : ''}`}
-              disabled={!passwords}
-              onClick={() => passwords && setMode('password')}
-            >
-              <strong><Users size={14} /> {t('Set password now')}</strong>
-              <span className="faint small">
-                {passwords
-                  ? t('The account is active immediately. They sign in with this e-mail and password and must choose a new password at first sign-in.')
-                  : t('Password sign-in is turned off for this workspace.')}
-              </span>
-            </button>
-          </div>
-        </div>
-        {mode === 'password' && (
-          <div className="adm-grid2">
-            <div className="field">
-              <label htmlFor="adm-new-password">{t('Password')}</label>
-              <PasswordInput id="adm-new-password" value={password} onChange={setPassword} autoComplete="new-password" required minLength={8} aria-invalid={!!weak} />
-              {weak ? <span className="field-hint st-hint-danger">{t(weak)}</span> : <span className="field-hint">{t('At least 8 characters, with letters and numbers or symbols.')}</span>}
-            </div>
-            <div className="field">
-              <label htmlFor="adm-new-confirm">{t('Confirm password')}</label>
-              <PasswordInput id="adm-new-confirm" value={confirm} onChange={setConfirm} autoComplete="new-password" required minLength={8} aria-invalid={mismatch} />
-              {mismatch && <span className="field-hint st-hint-danger">{t('The passwords don’t match.')}</span>}
-            </div>
-          </div>
-        )}
-        {mode === 'invite' && (
-          <p className="faint small">
-            {mail
-              ? t('TaskCraft will not send this invitation automatically from this form: it is shown for the manual Gmail workflow.')
-              : t('E-mail delivery is not configured on this server. Use the Gmail compose button or copy the link to invite the person manually.')}
-          </p>
-        )}
+        <p className={mail ? 'faint small' : 'error-text small'}>
+          {mail
+            ? t('We will send a secure, single-use invitation link to this e-mail address (valid for 7 days). The person chooses their own password.')
+            : t('E-mail delivery is not configured on this server. The account will stay Invited with no password until SMTP is configured and you resend the invitation.')}
+        </p>
       </form>
     </Modal>
   )

@@ -6,9 +6,9 @@ import {
   Building2, CalendarDays, Clock, FolderKanban, ListChecks, MapPin, NotebookPen, Plus, Search, Users, X,
 } from 'lucide-react'
 import {
-  api, qs, type ActionPriority, type ActionStatus, type MeetingAttendance, type MeetingDetail, type MeetingStatus, type MeetingSummary, type MeetingType, type MeetingView,
+  api, qs, type ActionPriority, type ActionStatus, type MeetingAttendance, type MeetingAvailabilityResponse, type MeetingDetail, type MeetingStatus, type MeetingSummary, type MeetingType, type MeetingView,
 } from '../api'
-import { Avatar, Empty, ErrorBox, Loading, Modal, Tabs, useMe, usePeople, useProjects, useToast } from '../ui'
+import { Avatar, Empty, ErrorBox, Loading, Modal, Tabs, useActiveOrg, useCustomers, useMe, usePeople, useProjects, useToast } from '../ui'
 import './Meetings.css'
 
 // ---- shared labels & formatting ----
@@ -231,6 +231,8 @@ export function MeetingEditor({
   const toast = useToast()
   const projects = useProjects()
   const people = usePeople()
+  const orgs = useCustomers()
+  const { orgId: activeOrgId } = useActiveOrg()
   const role = me?.user?.role
   const isAdmin = role === 'owner' || role === 'admin'
   const canCompany = !!me?.canCreateCompanyMeetings || isAdmin
@@ -240,10 +242,12 @@ export function MeetingEditor({
   const [title, setTitle] = useState(meeting?.title ?? '')
   const [meetingType, setMeetingType] = useState<MeetingType>(defaultType)
   const [projectKey, setProjectKey] = useState(meeting?.project?.key ?? initialProjectKey ?? '')
+  const [organizationId, setOrganizationId] = useState(meeting?.organization?.id ?? activeOrgId ?? '')
   const [date, setDate] = useState(meeting?.date ?? todayIso())
   const [startTime, setStartTime] = useState(meeting?.startTime ?? '10:00')
   const [endTime, setEndTime] = useState(meeting?.endTime ?? '11:00')
   const [endDate, setEndDate] = useState(meeting && meeting.endDate && meeting.endDate !== meeting.date ? meeting.endDate : '')
+  const [roomNumber, setRoomNumber] = useState(meeting?.roomNumber ?? '')
   const [location, setLocation] = useState(meeting?.location ?? '')
   const [description, setDescription] = useState(meeting?.description ?? '')
   const [status, setStatus] = useState<MeetingStatus>(meeting?.status ?? 'scheduled')
@@ -265,17 +269,63 @@ export function MeetingEditor({
     return list
   }, [projects.data, meeting?.project])
 
+  const orgOptions = useMemo(() => {
+    const list = (orgs.data ?? []).filter((o) => !o.archived || o.id === meeting?.organization?.id)
+    if (meeting?.organization && !list.some((o) => o.id === meeting.organization!.id)) {
+      return [...list, { id: meeting.organization.id, name: meeting.organization.name }]
+    }
+    return list
+  }, [orgs.data, meeting?.organization])
+
   const preview = previewDuration(date, startTime, endTime, endDate || undefined)
   const previewOk = preview && !preview.error && preview.seconds > 0
   const crossesMidnight = !!preview && !endDate && preview.endDate !== date
 
+  const availQuery = qs({
+    date,
+    startTime,
+    endTime,
+    endDate: endDate || undefined,
+    excludeMeetingId: meeting?.id,
+  })
+  const availability = useQuery({
+    queryKey: ['meeting-availability', availQuery],
+    queryFn: () => api.get<MeetingAvailabilityResponse>(`/meetings/availability${availQuery}`),
+    enabled: !!date && !!startTime && !!endTime && !!previewOk,
+    staleTime: 10_000,
+  })
+  const bookedRoom = useMemo(() => {
+    const rn = roomNumber.trim().toLowerCase()
+    if (!rn) return null
+    return (availability.data?.bookedRooms ?? []).find((b) => b.roomNumber.trim().toLowerCase() === rn) ?? null
+  }, [availability.data?.bookedRooms, roomNumber])
+
   const typeDisabled = (v: MeetingType) => (v === 'project' ? !canProject : !canCompany)
 
   const togglePerson = (id: string) => setSelectedIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
-  const filteredPeople = (people.data ?? []).filter((p) => {
+  const employeeList = useMemo(() => {
+    if (availability.data?.employees) return availability.data.employees
+    return (people.data ?? []).map((p) => ({
+      id: p.id,
+      userId: p.id,
+      name: p.name,
+      email: p.email ?? null,
+      role: p.role,
+      employeeNumber: null,
+      department: null,
+      designation: null,
+      employmentStatus: 'active',
+      hasEmployeeProfile: false,
+      hrmSynced: false,
+      available: true,
+      reason: null,
+      conflictMeeting: null,
+    }))
+  }, [availability.data?.employees, people.data])
+  const filteredPeople = employeeList.filter((p) => {
     if (!personSearch.trim()) return true
     const n = personSearch.trim().toLowerCase()
-    return `${p.name} ${p.email ?? ''}`.toLowerCase().includes(n)
+    return `${p.name} ${p.email ?? ''} ${p.department ?? ''} ${p.designation ?? ''} ${p.employeeNumber ?? ''}`.toLowerCase().includes(n)
   })
 
   const submit = async (e?: FormEvent) => {
@@ -285,16 +335,21 @@ export function MeetingEditor({
     if (meetingType === 'project' && !projectKey) return setErr(t('Choose a project for this project meeting.'))
     if (!date || !startTime || !endTime) return setErr(t('Date, start time and end time are required.'))
     if (!preview || preview.error || preview.seconds <= 0) return setErr(preview?.error ?? t('The end time must be after the start time.'))
+    if (bookedRoom && status !== 'cancelled') {
+      return setErr(`Room ${roomNumber.trim()} is already booked for "${bookedRoom.title}" (${bookedRoom.startTime}–${bookedRoom.endTime}).`)
+    }
     setBusy(true)
     try {
       const payload: Record<string, unknown> = {
         title: title.trim(),
         meetingType,
         projectKey: meetingType === 'project' ? projectKey : undefined,
+        organizationId: organizationId || null,
         date,
         startTime,
         endTime,
         endDate: endDate || undefined,
+        roomNumber: roomNumber.trim() || null,
         location: location.trim() || null,
         description: description.trim() || null,
         status,
@@ -429,19 +484,37 @@ export function MeetingEditor({
             <span className="field-hint">{t('Leave empty to end on the same day, or the next day when the end time is earlier than the start time.')}</span>
           </div>
         </details>
+        <div className="field">
+          <label htmlFor="mo-org">Organization</label>
+          <select id="mo-org" className="select" value={organizationId} onChange={(e) => setOrganizationId(e.target.value)}>
+            <option value="">No specific organization</option>
+            {orgOptions.map((o) => (
+              <option key={o.id} value={o.id}>{o.name}</option>
+            ))}
+          </select>
+        </div>
         <div className="mo-form-row">
+          <div className="field">
+            <label htmlFor="mo-room">Meeting room number</label>
+            <input id="mo-room" className="input" value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} placeholder="e.g. Room 204, Conf-A" maxLength={100} />
+            {bookedRoom && status !== 'cancelled' && (
+              <span className="field-hint st-hint-danger">
+                Already booked for “{bookedRoom.title}” ({bookedRoom.startTime}–{bookedRoom.endTime}).
+              </span>
+            )}
+          </div>
           <div className="field">
             <label htmlFor="mo-location">{t('Location or meeting link')}</label>
             <input id="mo-location" className="input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder={t('Meeting room, address or https://…')} />
           </div>
-          <div className="field">
-            <label htmlFor="mo-status">{t('Status')}</label>
-            <select id="mo-status" className="select" value={status} onChange={(e) => setStatus(e.target.value as MeetingStatus)}>
-              {MEETING_STATUSES.map((s) => (
-                <option key={s.id} value={s.id}>{s.label()}</option>
-              ))}
-            </select>
-          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="mo-status">{t('Status')}</label>
+          <select id="mo-status" className="select" value={status} onChange={(e) => setStatus(e.target.value as MeetingStatus)}>
+            {MEETING_STATUSES.map((s) => (
+              <option key={s.id} value={s.id}>{s.label()}</option>
+            ))}
+          </select>
         </div>
         <div className="field">
           <label htmlFor="mo-description">{t('Description / agenda')}</label>
@@ -475,22 +548,31 @@ export function MeetingEditor({
               <span className="badge">{t('Organizer')}</span>
             </div>
           )}
-          {people.isLoading && <Loading />}
+          {availability.isLoading && <Loading />}
           {filteredPeople.filter((p) => p.id !== organizerId).map((p) => {
             const on = selectedIds.includes(p.id)
+            const disabled = !p.available && !on
+            const meta = [p.designation, p.department, p.employeeNumber].filter(Boolean).join(' · ')
             return (
-              <label key={p.id} className={`mo-pick-row ${on ? 'on' : ''}`}>
-                <input type="checkbox" checked={on} onChange={() => togglePerson(p.id)} />
+              <label key={p.id} className={`mo-pick-row ${on ? 'on' : ''} ${disabled ? 'mo-pick-muted' : ''}`} title={p.reason ?? undefined}>
+                <input type="checkbox" checked={on} disabled={disabled} onChange={() => togglePerson(p.id)} />
                 <Avatar name={p.name} id={p.id} size={24} />
-                <span className="mo-pick-name">{p.name}</span>
-                {p.email && <span className="faint small mo-pick-email">{p.email}</span>}
+                <span className="mo-pick-info">
+                  <span className="mo-pick-name">{p.name}</span>
+                  {meta && <span className="faint small">{meta}</span>}
+                </span>
+                {p.reason ? (
+                  <span className="badge mo-busy-badge">{p.reason}</span>
+                ) : p.email ? (
+                  <span className="faint small mo-pick-email">{p.email}</span>
+                ) : null}
                 {p.role === 'guest' && <span className="badge">{t('Guest')}</span>}
               </label>
             )
           })}
-          {people.data && filteredPeople.length === 0 && <div className="faint small mo-pick-empty">{t('Nobody matches')}</div>}
+          {employeeList.length > 0 && filteredPeople.length === 0 && <div className="faint small mo-pick-empty">{t('Nobody matches')}</div>}
         </div>
-        <span className="field-hint">{t('Only registered people in this workspace can be invited; the same person is never added twice.')}</span>
+        <span className="field-hint">Employees are loaded from HR/workspace profiles. People already in another meeting or on leave are disabled to prevent conflicts.</span>
       </form>
     </Modal>
   )
@@ -506,18 +588,24 @@ export default function Meetings() {
   const [params, setParams] = useSearchParams()
   const projects = useProjects()
   const people = usePeople()
+  const orgs = useCustomers()
+  const { orgId: activeOrgId, setOrgId } = useActiveOrg()
   const [view, setView] = useState<MeetingView>(() => {
     const v = params.get('view') as MeetingView | null
     return v && VIEWS.includes(v) ? v : 'all'
   })
   const [search, setSearch] = useState('')
   const [participant, setParticipant] = useState('')
+  const [room, setRoom] = useState('')
+  const [hasMom, setHasMom] = useState('')
+  const [sort, setSort] = useState<'latest' | 'oldest'>('latest')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [status, setStatus] = useState('')
   const [creating, setCreating] = useState(false)
   const projectFilter = params.get('project') ?? ''
   const debouncedSearch = useDebounced(search.trim())
+  const debouncedRoom = useDebounced(room.trim())
   const setProjectFilter = (key: string) => {
     const next = new URLSearchParams(params)
     if (key) next.set('project', key)
@@ -531,17 +619,32 @@ export default function Meetings() {
     else next.delete('view')
     setParams(next, { replace: true })
   }
-  const query = qs({ view, search: debouncedSearch, project: projectFilter, participant, from, to, status })
+  const query = qs({
+    view,
+    search: debouncedSearch,
+    project: projectFilter,
+    organization: activeOrgId ?? '',
+    participant,
+    room: debouncedRoom,
+    hasMom,
+    sort,
+    from,
+    to,
+    status,
+  })
   const list = useQuery({
     queryKey: ['meetings', query],
     queryFn: () => api.get<MeetingSummary[]>(`/meetings${query}`),
   })
   const role = me?.user?.role
   const canCreate = !!me?.user && role !== 'guest' && (!!me?.canCreateCompanyMeetings || !!me?.canCreateProjectMeetings)
-  const anyFilter = !!search.trim() || !!projectFilter || !!participant || !!from || !!to || !!status || view !== 'all'
+  const anyFilter = !!search.trim() || !!projectFilter || !!participant || !!room.trim() || !!hasMom || !!from || !!to || !!status || view !== 'all' || sort !== 'latest'
   const clearFilters = () => {
     setSearch('')
     setParticipant('')
+    setRoom('')
+    setHasMom('')
+    setSort('latest')
     setFrom('')
     setTo('')
     setStatus('')
@@ -553,10 +656,18 @@ export default function Meetings() {
   }
   const activeProject = (projects.data ?? []).find((p) => p.key.toLowerCase() === projectFilter.toLowerCase())
 
+  useEffect(() => {
+    const prev = document.title
+    document.title = 'MoM | PMS'
+    return () => {
+      document.title = prev
+    }
+  }, [])
+
   return (
     <div className="page mo-page">
       <div className="page-head">
-        <h1><NotebookPen size={20} /> {t('Meetings & minutes')}</h1>
+        <h1><NotebookPen size={20} /> MoM</h1>
         <span className="spacer" />
         {canCreate && (
           <button className="btn btn-primary" onClick={() => setCreating(true)}>
@@ -583,45 +694,68 @@ export default function Meetings() {
         ]}
       />
       <div className="mo-filters">
-        <div className="mo-search">
-          <Search size={15} aria-hidden />
-          <input className="input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('Search title, description, location…')} aria-label={t('Search meetings')} />
+        <div className="mo-filters-row">
+          <div className="mo-search">
+            <Search size={15} aria-hidden />
+            <input className="input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('Search title, description, location…')} aria-label={t('Search meetings')} />
+          </div>
+          <label className="mo-filter-field">
+            <span className="sr-only">Organization</span>
+            <select className="select" value={activeOrgId ?? ''} onChange={(e) => setOrgId(e.target.value || null)} aria-label="Filter by organization">
+              <option value="">All organizations</option>
+              {(orgs.data ?? []).filter((o) => !o.archived).map((o) => (
+                <option key={o.id} value={o.id}>{o.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="mo-filter-field">
+            <span className="sr-only">{t('Project')}</span>
+            <select className="select" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} aria-label={t('Filter by project')}>
+              <option value="">{t('All projects')}</option>
+              {(projects.data ?? []).map((p) => (
+                <option key={p.id} value={p.key}>{p.key} · {p.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="mo-filter-field">
+            <span className="sr-only">{t('Participant')}</span>
+            <select className="select" value={participant} onChange={(e) => setParticipant(e.target.value)} aria-label={t('Filter by participant')}>
+              <option value="">{t('Any participant')}</option>
+              {(people.data ?? []).map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </label>
+          <input className="input mo-room-filter" value={room} onChange={(e) => setRoom(e.target.value)} placeholder="Room…" aria-label="Filter by room number" />
+          <select className="select mo-mom-filter" value={hasMom} onChange={(e) => setHasMom(e.target.value)} aria-label="Filter by MoM">
+            <option value="">All MoM</option>
+            <option value="true">Has MoM</option>
+            <option value="false">No MoM yet</option>
+          </select>
         </div>
-        <label className="mo-filter-field">
-          <span className="sr-only">{t('Project')}</span>
-          <select className="select" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)} aria-label={t('Filter by project')}>
-            <option value="">{t('All projects')}</option>
-            {(projects.data ?? []).map((p) => (
-              <option key={p.id} value={p.key}>{p.key} · {p.name}</option>
+        <div className="mo-filters-row mo-filters-row-compact">
+          <label className="mo-inline-date">
+            <span className="small faint">{t('From')}</span>
+            <input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={t('From date')} />
+          </label>
+          <label className="mo-inline-date">
+            <span className="small faint">{t('To')}</span>
+            <input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
+          </label>
+          <select className="select mo-status-filter" value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t('Filter by status')}>
+            <option value="">{t('Any status')}</option>
+            {MEETING_STATUSES.map((s) => (
+              <option key={s.id} value={s.id}>{s.label()}</option>
             ))}
           </select>
-        </label>
-        <label className="mo-filter-field">
-          <span className="sr-only">{t('Participant')}</span>
-          <select className="select" value={participant} onChange={(e) => setParticipant(e.target.value)} aria-label={t('Filter by participant')}>
-            <option value="">{t('Any participant')}</option>
-            {(people.data ?? []).map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
+          <select className="select mo-sort-filter" value={sort} onChange={(e) => setSort(e.target.value as 'latest' | 'oldest')} aria-label="Sort meetings">
+            <option value="latest">Latest First</option>
+            <option value="oldest">Oldest First</option>
           </select>
-        </label>
-        <label className="mo-filter-field mo-filter-date">
-          <span className="small faint">{t('From')}</span>
-          <input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} aria-label={t('From date')} />
-        </label>
-        <label className="mo-filter-field mo-filter-date">
-          <span className="small faint">{t('To')}</span>
-          <input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} aria-label={t('To date')} />
-        </label>
-        <select className="select mo-status-filter" value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t('Filter by status')}>
-          <option value="">{t('Any status')}</option>
-          {MEETING_STATUSES.map((s) => (
-            <option key={s.id} value={s.id}>{s.label()}</option>
-          ))}
-        </select>
-        {anyFilter && (
-          <button type="button" className="btn btn-sm btn-ghost" onClick={clearFilters}><X size={14} /> {t('Clear filters')}</button>
-        )}
+          {anyFilter && (
+            <button type="button" className="btn btn-sm btn-ghost mo-clear-btn" onClick={clearFilters}><X size={14} /> {t('Clear filters')}</button>
+          )}
+        </div>
       </div>
       {list.isLoading && <Loading />}
       {list.error && <ErrorBox error={list.error} />}
@@ -645,6 +779,8 @@ export default function Meetings() {
                     {m.meetingType === 'project' ? <FolderKanban size={12} /> : <Building2 size={12} />} {meetingTypeLabel(m.meetingType)}
                   </span>
                   <span className={statusBadgeClass(m.status)}>{meetingStatusLabel(m.status)}</span>
+                  {m.organization && <span className="badge"><Building2 size={12} /> {m.organization.name}</span>}
+                  {(m.momSavedAt || (m.discussionCount ?? 0) > 0) && <span className="badge badge-success">MoM</span>}
                   <span className="spacer" />
                   {m.organizer && (
                     <span className="mo-card-organizer">
@@ -659,10 +795,13 @@ export default function Meetings() {
                 <div className="mo-card-meta">
                   <span><CalendarDays size={14} aria-hidden /> {formatMeetingWhen(m)}</span>
                   <span><Clock size={14} aria-hidden /> {formatDuration(m.durationSeconds)}</span>
+                  {m.roomNumber && <span><MapPin size={14} aria-hidden /> Room {m.roomNumber}</span>}
                   {m.location && <span className="mo-card-loc"><MapPin size={14} aria-hidden /> {m.location}</span>}
                 </div>
                 <div className="mo-card-foot">
                   <span className="mo-card-stat"><Users size={14} aria-hidden /> {t('{count} participants', { count: m.participantCount })}</span>
+                  {(m.discussionCount ?? 0) > 0 && <span className="mo-card-stat"><NotebookPen size={14} aria-hidden /> {m.discussionCount} MoM pts</span>}
+                  {(m.contributionCount ?? 0) > 0 && <span className="mo-card-stat">{m.contributionCount} contributions</span>}
                   <span className="mo-card-stat"><ListChecks size={14} aria-hidden /> {t('{done} of {total} action items done', { done: m.actionDone, total: m.actionCount })}</span>
                   {m.actionCount > 0 && (
                     <span className="mo-card-progress progress" aria-hidden>

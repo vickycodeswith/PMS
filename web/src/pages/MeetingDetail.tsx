@@ -1,19 +1,18 @@
 import { t } from '../i18n'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowDown, ArrowUp, Building2, CalendarDays, ChevronLeft, CircleCheck, Clock, Download, FileText, FolderKanban, History,
-  ListChecks, MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, Users, X,
+  Building2, CalendarDays, ChevronLeft, Clock, Download, FolderKanban, History,
+  MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, Users, X,
 } from 'lucide-react'
 import {
-  api, dateTime, shortDate, type ActionPriority, type ActionStatus, type MeetingAttendance, type MeetingDecision, type MeetingDetail as MeetingDetailData,
-  type MeetingDiscussion, type MeetingActionItem, type MeetingStatus, type Person,
+  api, dateTime, shortDate, type MeetingAttendance, type MeetingDetail as MeetingDetailData, type MeetingStatus, type Person,
 } from '../api'
-import { Avatar, Confirm, Empty, ErrorBox, Loading, Modal, useMe, usePeople, useProjects, useToast } from '../ui'
+import { Avatar, Confirm, Empty, ErrorBox, Loading, Modal, useMe, usePeople, useToast } from '../ui'
 import {
-  ACTION_PRIORITIES, ACTION_STATUSES, ATTENDANCES, MEETING_STATUSES, MeetingEditor, actionStatusLabel, attendanceLabel, formatBytes, formatDuration,
-  formatLocalDate, formatMeetingWhen, fromLocalInput, meetingStatusLabel, meetingTypeLabel, priorityBadgeClass, priorityLabel, statusBadgeClass, toLocalInput,
+  ATTENDANCES, MEETING_STATUSES, MeetingEditor, attendanceLabel, formatBytes, formatDuration,
+  formatLocalDate, formatMeetingWhen, meetingStatusLabel, meetingTypeLabel, statusBadgeClass,
 } from './Meetings'
 import './Meetings.css'
 
@@ -43,469 +42,15 @@ const EVENT_LABELS: Record<string, () => string> = {
   'action.task_created': () => t('Created a task from an action item'),
   'attachment.added': () => t('Attached a file'),
   'attachment.deleted': () => t('Removed an attachment'),
+  'mom.saved': () => 'Saved Minutes of Meeting (MoM)',
+  'mom.members_tagged': () => 'Tagged members after the meeting',
+  'mom.contribution_added': () => 'Added a post-meeting contribution',
+  'mom.contribution_updated': () => 'Updated a post-meeting contribution',
+  'mom.contribution_deleted': () => 'Removed a post-meeting contribution',
 }
 
 function eventLabel(action: string): string {
   return EVENT_LABELS[action]?.() ?? action.replace(/[._]/g, ' ')
-}
-
-// ---- discussion dialog ----
-
-function DiscussionDialog({
-  meetingId,
-  discussion,
-  onClose,
-  onDone,
-}: {
-  meetingId: string
-  discussion?: MeetingDiscussion
-  onClose: () => void
-  onDone: () => void
-}) {
-  const toast = useToast()
-  const people = usePeople()
-  const [title, setTitle] = useState(discussion?.title ?? '')
-  const [details, setDetails] = useState(discussion?.details ?? '')
-  const [responsibleId, setResponsibleId] = useState(discussion?.responsibleId ?? '')
-  const [when, setWhen] = useState(toLocalInput(discussion?.discussionAt ?? new Date().toISOString()))
-  const [files, setFiles] = useState<File[]>([])
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const submit = async (e?: FormEvent) => {
-    e?.preventDefault()
-    if (!title.trim()) return setErr(t('A title is required.'))
-    if (!when) return setErr(t('A date and time are required.'))
-    const discussionAt = fromLocalInput(when)
-    if (!discussionAt) return setErr(t('Enter a valid date and time.'))
-    setBusy(true)
-    setErr('')
-    try {
-      let discussionId = discussion?.id
-      const payload = {
-        title: title.trim(),
-        details: details.trim(),
-        responsibleId: responsibleId || null,
-        discussionAt,
-      }
-      if (discussion) {
-        await api.patch(`/meetings/${meetingId}/discussions/${discussion.id}`, payload)
-      } else {
-        const created = await api.post<{ id: string }>(`/meetings/${meetingId}/discussions`, payload)
-        discussionId = created.id
-      }
-      if (files.length > 0 && discussionId) {
-        const form = new FormData()
-        form.append('discussionId', discussionId)
-        for (const f of files) form.append('file', f)
-        await api.upload(`/meetings/${meetingId}/attachments`, form)
-      }
-      toast(discussion ? t('Discussion note saved') : t('Discussion note added'))
-      onDone()
-      onClose()
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      title={discussion ? t('Edit discussion note') : t('Add discussion note')}
-      onClose={onClose}
-      width={640}
-      footer={
-        <>
-          {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
-          <button type="button" className="btn" onClick={onClose}>{t('Cancel')}</button>
-          <button type="submit" form="mo-disc-form" className="btn btn-primary" disabled={busy || !title.trim()}>
-            {busy ? t('Saving…') : discussion ? t('Save note') : t('Add note')}
-          </button>
-        </>
-      }
-    >
-      <form id="mo-disc-form" onSubmit={submit}>
-        <div className="field">
-          <label htmlFor="mo-disc-title">{t('Title')}</label>
-          <input id="mo-disc-title" className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required placeholder={t('e.g. Release timeline')} />
-        </div>
-        <div className="field">
-          <label htmlFor="mo-disc-details">{t('Discussion details')}</label>
-          <textarea id="mo-disc-details" className="input" rows={7} value={details} onChange={(e) => setDetails(e.target.value)} maxLength={20000} placeholder={t('What was discussed, options considered, open questions…')} />
-        </div>
-        <div className="mo-form-row">
-          <div className="field">
-            <label htmlFor="mo-disc-resp">{t('Responsible person (optional)')}</label>
-            <select id="mo-disc-resp" className="select" value={responsibleId} onChange={(e) => setResponsibleId(e.target.value)}>
-              <option value="">{t('None')}</option>
-              {(people.data ?? []).map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="mo-disc-when">{t('Discussed at')}</label>
-            <input id="mo-disc-when" type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} required />
-          </div>
-        </div>
-        <div className="field">
-          <label htmlFor="mo-disc-files">{t('Attachments (optional)')}</label>
-          <input
-            id="mo-disc-files"
-            type="file"
-            multiple
-            className="mo-file-input"
-            onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
-          />
-          {files.length > 0 && (
-            <span className="field-hint">{t('{count} file(s) selected: {names}', { count: files.length, names: files.map((f) => f.name).join(', ') })}</span>
-          )}
-          <span className="field-hint">{t('Attached after the note is saved. Files use the workspace upload rules.')}</span>
-        </div>
-      </form>
-    </Modal>
-  )
-}
-
-// ---- decision dialog ----
-
-function DecisionDialog({
-  meetingId,
-  decision,
-  discussions,
-  onClose,
-  onDone,
-}: {
-  meetingId: string
-  decision?: MeetingDecision
-  discussions: MeetingDiscussion[]
-  onClose: () => void
-  onDone: () => void
-}) {
-  const toast = useToast()
-  const [title, setTitle] = useState(decision?.title ?? '')
-  const [details, setDetails] = useState(decision?.details ?? '')
-  const [relatedDiscussionId, setRelatedDiscussionId] = useState(decision?.relatedDiscussionId ?? '')
-  const [when, setWhen] = useState(toLocalInput(decision?.decidedAt ?? new Date().toISOString()))
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const submit = async (e?: FormEvent) => {
-    e?.preventDefault()
-    if (!title.trim()) return setErr(t('A title is required.'))
-    const decidedAt = fromLocalInput(when)
-    if (!decidedAt) return setErr(t('Enter a valid date and time.'))
-    setBusy(true)
-    setErr('')
-    try {
-      const payload = {
-        title: title.trim(),
-        details: details.trim(),
-        relatedDiscussionId: relatedDiscussionId || null,
-        decidedAt,
-      }
-      if (decision) await api.patch(`/meetings/${meetingId}/decisions/${decision.id}`, payload)
-      else await api.post(`/meetings/${meetingId}/decisions`, payload)
-      toast(decision ? t('Decision saved') : t('Decision recorded'))
-      onDone()
-      onClose()
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      title={decision ? t('Edit decision') : t('Record decision')}
-      onClose={onClose}
-      width={600}
-      footer={
-        <>
-          {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
-          <button type="button" className="btn" onClick={onClose}>{t('Cancel')}</button>
-          <button type="submit" form="mo-dec-form" className="btn btn-primary" disabled={busy || !title.trim()}>
-            {busy ? t('Saving…') : decision ? t('Save decision') : t('Record decision')}
-          </button>
-        </>
-      }
-    >
-      <form id="mo-dec-form" onSubmit={submit}>
-        <div className="field">
-          <label htmlFor="mo-dec-title">{t('Decision')}</label>
-          <input id="mo-dec-title" className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required placeholder={t('What was decided')} />
-        </div>
-        <div className="field">
-          <label htmlFor="mo-dec-details">{t('Details / rationale')}</label>
-          <textarea id="mo-dec-details" className="input" rows={4} value={details} onChange={(e) => setDetails(e.target.value)} maxLength={20000} />
-        </div>
-        <div className="mo-form-row">
-          <div className="field">
-            <label htmlFor="mo-dec-disc">{t('Related discussion (optional)')}</label>
-            <select id="mo-dec-disc" className="select" value={relatedDiscussionId} onChange={(e) => setRelatedDiscussionId(e.target.value)}>
-              <option value="">{t('None')}</option>
-              {discussions.map((d) => (
-                <option key={d.id} value={d.id}>{d.title}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="mo-dec-when">{t('Decided at')}</label>
-            <input id="mo-dec-when" type="datetime-local" className="input" value={when} onChange={(e) => setWhen(e.target.value)} required />
-          </div>
-        </div>
-      </form>
-    </Modal>
-  )
-}
-
-// ---- action item dialog ----
-
-function ActionDialog({
-  meetingId,
-  action,
-  discussions,
-  defaultProjectKey,
-  onClose,
-  onDone,
-}: {
-  meetingId: string
-  action?: MeetingActionItem
-  discussions: MeetingDiscussion[]
-  defaultProjectKey?: string
-  onClose: () => void
-  onDone: () => void
-}) {
-  const toast = useToast()
-  const people = usePeople()
-  const projects = useProjects()
-  const [title, setTitle] = useState(action?.title ?? '')
-  const [description, setDescription] = useState(action?.description ?? '')
-  const [assigneeId, setAssigneeId] = useState(action?.assigneeId ?? '')
-  const [dueDate, setDueDate] = useState(action?.dueDate ?? '')
-  const [priority, setPriority] = useState<ActionPriority>(action?.priority ?? 'medium')
-  const [status, setStatus] = useState<ActionStatus>(action?.status ?? 'open')
-  const [relatedDiscussionId, setRelatedDiscussionId] = useState(action?.relatedDiscussionId ?? '')
-  const [issueKey, setIssueKey] = useState(action?.issue?.key ?? '')
-  const [createTask, setCreateTask] = useState(false)
-  const [projectKey, setProjectKey] = useState(defaultProjectKey ?? '')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const submit = async (e?: FormEvent) => {
-    e?.preventDefault()
-    if (!title.trim()) return setErr(t('A title is required.'))
-    if (!assigneeId) return setErr(t('Choose an assignee.'))
-    if (createTask && !projectKey) return setErr(t('Choose a project for the new task.'))
-    setBusy(true)
-    setErr('')
-    try {
-      const payload: Record<string, unknown> = {
-        title: title.trim(),
-        description: description.trim(),
-        assigneeId,
-        dueDate: dueDate || null,
-        priority,
-        status,
-        relatedDiscussionId: relatedDiscussionId || null,
-      }
-      if (!action) {
-        if (createTask) {
-          payload.createIssue = true
-          payload.projectKey = projectKey
-        } else if (issueKey.trim()) {
-          payload.issueKey = issueKey.trim()
-        }
-        await api.post(`/meetings/${meetingId}/actions`, payload)
-        toast(t('Action item added'))
-      } else {
-        const originalKey = action.issue?.key ?? ''
-        if (createTask) {
-          // creating a task for an existing action happens through the dedicated endpoint
-          payload.issueId = null
-        } else if (issueKey.trim() && issueKey.trim() !== originalKey) {
-          payload.issueKey = issueKey.trim()
-        } else if (!issueKey.trim() && action.issue) {
-          payload.issueId = null
-        }
-        await api.patch(`/meetings/${meetingId}/actions/${action.id}`, payload)
-        if (createTask && projectKey) {
-          await api.post(`/meetings/${meetingId}/actions/${action.id}/issue`, { projectKey })
-        }
-        toast(t('Action item saved'))
-      }
-      onDone()
-      onClose()
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      title={action ? t('Edit action item') : t('Add action item')}
-      onClose={onClose}
-      width={640}
-      footer={
-        <>
-          {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
-          <button type="button" className="btn" onClick={onClose}>{t('Cancel')}</button>
-          <button type="submit" form="mo-act-form" className="btn btn-primary" disabled={busy || !title.trim() || !assigneeId}>
-            {busy ? t('Saving…') : action ? t('Save action item') : t('Add action item')}
-          </button>
-        </>
-      }
-    >
-      <form id="mo-act-form" onSubmit={submit}>
-        <div className="field">
-          <label htmlFor="mo-act-title">{t('Title')}</label>
-          <input id="mo-act-title" className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required />
-        </div>
-        <div className="field">
-          <label htmlFor="mo-act-desc">{t('Description')}</label>
-          <textarea id="mo-act-desc" className="input" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={20000} />
-        </div>
-        <div className="mo-form-row">
-          <div className="field">
-            <label htmlFor="mo-act-assignee">{t('Assigned to')}</label>
-            <select id="mo-act-assignee" className="select" value={assigneeId} onChange={(e) => setAssigneeId(e.target.value)} required>
-              <option value="">{t('Choose a person…')}</option>
-              {(people.data ?? []).map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-              {assigneeId && !(people.data ?? []).some((p) => p.id === assigneeId) && action?.assigneeName && (
-                <option value={assigneeId}>{action.assigneeName}</option>
-              )}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="mo-act-due">{t('Due date')}</label>
-            <input id="mo-act-due" type="date" className="input" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-          </div>
-        </div>
-        <div className="mo-form-row">
-          <div className="field">
-            <label htmlFor="mo-act-priority">{t('Priority')}</label>
-            <select id="mo-act-priority" className="select" value={priority} onChange={(e) => setPriority(e.target.value as ActionPriority)}>
-              {ACTION_PRIORITIES.map((p) => (
-                <option key={p} value={p}>{priorityLabel(p)}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="mo-act-status">{t('Status')}</label>
-            <select id="mo-act-status" className="select" value={status} onChange={(e) => setStatus(e.target.value as ActionStatus)}>
-              {ACTION_STATUSES.map((s) => (
-                <option key={s} value={s}>{actionStatusLabel(s)}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <div className="field">
-          <label htmlFor="mo-act-disc">{t('Related discussion (optional)')}</label>
-          <select id="mo-act-disc" className="select" value={relatedDiscussionId} onChange={(e) => setRelatedDiscussionId(e.target.value)}>
-            <option value="">{t('None')}</option>
-            {discussions.map((d) => (
-              <option key={d.id} value={d.id}>{d.title}</option>
-            ))}
-          </select>
-        </div>
-        {!createTask && (
-          <div className="field">
-            <label htmlFor="mo-act-issue">{t('Linked task (optional)')}</label>
-            <input id="mo-act-issue" className="input" value={issueKey} onChange={(e) => setIssueKey(e.target.value)} placeholder={t('Issue key, e.g. WEB-12')} disabled={createTask} />
-            <span className="field-hint">
-              {action?.issue
-                ? t('Clear this field to unlink the task {key}. The task itself is kept.', { key: action.issue.key })
-                : t('Link an existing task by its key. Leave empty if there is no task yet.')}
-            </span>
-          </div>
-        )}
-        <div className="field">
-          <label className="row small">
-            <input
-              type="checkbox"
-              checked={createTask}
-              onChange={(e) => {
-                setCreateTask(e.target.checked)
-                if (e.target.checked && !projectKey && defaultProjectKey) setProjectKey(defaultProjectKey)
-              }}
-            />
-            {t('Also create a new project task for this action item')}
-          </label>
-          {createTask && (
-            <select className="select" value={projectKey} onChange={(e) => setProjectKey(e.target.value)} aria-label={t('Project for the new task')}>
-              <option value="">{t('Choose a project…')}</option>
-              {(projects.data ?? []).map((p) => (
-                <option key={p.id} value={p.key}>{p.key} · {p.name}</option>
-              ))}
-            </select>
-          )}
-          <span className="field-hint">{t('An action item is linked to at most one task, so a duplicate task is never created.')}</span>
-        </div>
-      </form>
-    </Modal>
-  )
-}
-
-// ---- create task for existing action ----
-
-function CreateTaskDialog({
-  meetingId,
-  action,
-  defaultProjectKey,
-  onClose,
-  onDone,
-}: {
-  meetingId: string
-  action: MeetingActionItem
-  defaultProjectKey?: string
-  onClose: () => void
-  onDone: () => void
-}) {
-  const toast = useToast()
-  const projects = useProjects()
-  const [projectKey, setProjectKey] = useState(defaultProjectKey ?? '')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-  const submit = async () => {
-    if (!projectKey) return setErr(t('Choose a project for the new task.'))
-    setBusy(true)
-    setErr('')
-    try {
-      const r = await api.post<{ issue?: { key: string } }>(`/meetings/${meetingId}/actions/${action.id}/issue`, { projectKey })
-      toast(r.issue?.key ? t('Task {key} created and linked', { key: r.issue.key }) : t('Task created and linked'))
-      onDone()
-      onClose()
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Modal
-      title={t('Create task from action item')}
-      onClose={onClose}
-      width={460}
-      footer={
-        <>
-          {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
-          <button type="button" className="btn" onClick={onClose}>{t('Cancel')}</button>
-          <button type="button" className="btn btn-primary" disabled={busy || !projectKey} onClick={submit}>{busy ? t('Creating…') : t('Create task')}</button>
-        </>
-      }
-    >
-      <p className="small muted" style={{ marginTop: 0 }}>{t('A new task will be created for “{title}” and linked to this action item.', { title: action.title })}</p>
-      <div className="field">
-        <label htmlFor="mo-task-project">{t('Project')}</label>
-        <select id="mo-task-project" className="select" value={projectKey} onChange={(e) => setProjectKey(e.target.value)}>
-          <option value="">{t('Choose a project…')}</option>
-          {(projects.data ?? []).map((p) => (
-            <option key={p.id} value={p.key}>{p.key} · {p.name}</option>
-          ))}
-        </select>
-      </div>
-    </Modal>
-  )
 }
 
 // ---- manage participants ----
@@ -596,9 +141,6 @@ function ParticipantsDialog({
 
 type ConfirmTarget =
   | { kind: 'meeting' }
-  | { kind: 'discussion'; item: MeetingDiscussion }
-  | { kind: 'decision'; item: MeetingDecision }
-  | { kind: 'action'; item: MeetingActionItem }
   | { kind: 'attachment'; id: string; name: string }
 
 export default function MeetingDetail() {
@@ -613,12 +155,15 @@ export default function MeetingDetail() {
     enabled: !!id,
   })
   const meeting = query.data
+  useEffect(() => {
+    const prev = document.title
+    document.title = meeting?.title ? `${meeting.title} · MoM | PMS` : 'MoM | PMS'
+    return () => {
+      document.title = prev
+    }
+  }, [meeting?.title])
   const [editing, setEditing] = useState(false)
   const [participantsOpen, setParticipantsOpen] = useState(false)
-  const [discForm, setDiscForm] = useState<{ open: boolean; item?: MeetingDiscussion }>({ open: false })
-  const [decForm, setDecForm] = useState<{ open: boolean; item?: MeetingDecision }>({ open: false })
-  const [actForm, setActForm] = useState<{ open: boolean; item?: MeetingActionItem }>({ open: false })
-  const [taskFor, setTaskFor] = useState<MeetingActionItem | null>(null)
   const [confirming, setConfirming] = useState<ConfirmTarget | null>(null)
   const [uploading, setUploading] = useState(false)
   const [statusBusy, setStatusBusy] = useState(false)
@@ -647,7 +192,7 @@ export default function MeetingDetail() {
     return (
       <div className="page mo-page">
         <div className="page-head">
-          <Link to="/meetings" className="btn btn-sm btn-ghost"><ChevronLeft size={15} /> {t('All meetings')}</Link>
+          <Link to="/meetings" className="btn btn-sm btn-ghost"><ChevronLeft size={15} /> MoM</Link>
         </div>
         {query.error ? <ErrorBox error={query.error} /> : <Empty title={t('Meeting not found')} />}
       </div>
@@ -676,19 +221,6 @@ export default function MeetingDetail() {
       await api.patch(`/meetings/${meeting.id}/participants/${userId}`, { attendance })
       refresh()
       toast(t('Attendance updated'))
-    } catch (e) {
-      toast((e as Error).message)
-    }
-  }
-
-  const moveDiscussion = async (index: number, dir: -1 | 1) => {
-    const next = [...discussions]
-    const j = index + dir
-    if (j < 0 || j >= next.length) return
-    ;[next[index], next[j]] = [next[j], next[index]]
-    try {
-      await api.put(`/meetings/${meeting.id}/discussions/order`, { ids: next.map((d) => d.id) })
-      refresh()
     } catch (e) {
       toast((e as Error).message)
     }
@@ -728,18 +260,6 @@ export default function MeetingDetail() {
         qc.invalidateQueries({ queryKey: ['meetings'] })
         toast(t('Meeting deleted'))
         nav('/meetings')
-      } else if (confirming.kind === 'discussion') {
-        await api.del(`/meetings/${meeting.id}/discussions/${confirming.item.id}`)
-        refresh()
-        toast(t('Discussion note removed'))
-      } else if (confirming.kind === 'decision') {
-        await api.del(`/meetings/${meeting.id}/decisions/${confirming.item.id}`)
-        refresh()
-        toast(t('Decision removed'))
-      } else if (confirming.kind === 'action') {
-        await api.del(`/meetings/${meeting.id}/actions/${confirming.item.id}`)
-        refresh()
-        toast(t('Action item removed'))
       } else {
         await removeAttachment(confirming.id)
       }
@@ -753,12 +273,6 @@ export default function MeetingDetail() {
     switch (confirming?.kind) {
       case 'meeting':
         return t('Delete this meeting?')
-      case 'discussion':
-        return t('Delete discussion note “{title}”?', { title: confirming.item.title })
-      case 'decision':
-        return t('Delete decision “{title}”?', { title: confirming.item.title })
-      case 'action':
-        return t('Delete action item “{title}”?', { title: confirming.item.title })
       case 'attachment':
         return t('Remove attachment “{name}”?', { name: confirming.name })
       default:
@@ -770,12 +284,6 @@ export default function MeetingDetail() {
     switch (confirming?.kind) {
       case 'meeting':
         return <p>{t('This removes the meeting, its notebook, decisions, action items and attachments. The workspace audit log keeps a record. This cannot be undone.')}</p>
-      case 'discussion':
-        return <p>{t('The note and its attachment links are removed. Decisions and action items stay in the meeting.')}</p>
-      case 'decision':
-        return <p>{t('This decision is removed from the meeting minutes.')}</p>
-      case 'action':
-        return <p>{t('This action item is removed. A project task already created from it is kept.')}</p>
       case 'attachment':
         return <p>{t('The file is removed from this meeting.')}</p>
       default:
@@ -786,7 +294,7 @@ export default function MeetingDetail() {
   return (
     <div className="page mo-page mo-detail-page">
       <div className="page-head mo-detail-head">
-        <Link to="/meetings" className="btn btn-sm btn-ghost no-print"><ChevronLeft size={15} /> {t('All meetings')}</Link>
+        <Link to="/meetings" className="btn btn-sm btn-ghost no-print"><ChevronLeft size={15} /> MoM</Link>
         <span className="spacer" />
         <div className="mo-head-actions no-print">
           <button type="button" className="btn btn-sm" onClick={() => window.print()}><Printer size={14} /> {t('Print / PDF')}</button>
@@ -807,6 +315,16 @@ export default function MeetingDetail() {
             {meeting.meetingType === 'project' ? <FolderKanban size={12} /> : <Building2 size={12} />} {meetingTypeLabel(meeting.meetingType)}
           </span>
           <span className={statusBadgeClass(meeting.status)}>{meetingStatusLabel(meeting.status)}</span>
+          {meeting.organization && (
+            <span className="badge">
+              <Building2 size={12} /> {meeting.organization.name}
+            </span>
+          )}
+          {meeting.roomNumber && (
+            <span className="badge">
+              <MapPin size={12} /> Room {meeting.roomNumber}
+            </span>
+          )}
           {meeting.project && (
             <Link to={`/projects/${meeting.project.key}`} className="badge badge-accent mo-project-link">
               {meeting.project.key} · {meeting.project.name}
@@ -843,6 +361,12 @@ export default function MeetingDetail() {
             )}
           </p>
           <p className="small">{t('Participants')}: <strong>{meeting.participants.length}</strong></p>
+          {meeting.organization && (
+            <p className="small"><Building2 size={14} aria-hidden /> Organization: <strong>{meeting.organization.name}</strong></p>
+          )}
+          {meeting.roomNumber && (
+            <p className="small"><MapPin size={14} aria-hidden /> Room: <strong>{meeting.roomNumber}</strong></p>
+          )}
           {meeting.location && (
             <p className="small">
               <MapPin size={14} aria-hidden /> {t('Location')}:{' '}
@@ -898,8 +422,12 @@ export default function MeetingDetail() {
                             <div className="adm-person-name">
                               {p.name}
                               {p.userId === meeting.organizerId && <span className="badge">{t('Organizer')}</span>}
+                              {p.addedAfterMeeting && <span className="badge">Tagged after meeting</span>}
                             </div>
                             <div className="faint small mo-show-sm">{p.email}</div>
+                            {(p.designation || p.department) && (
+                              <div className="faint small">{[p.designation, p.department].filter(Boolean).join(' · ')}</div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -931,202 +459,16 @@ export default function MeetingDetail() {
         )}
       </section>
 
-      {/* notebook */}
-      <section className="mo-section" aria-labelledby="mo-sec-notebook">
-        <div className="mo-section-head">
-          <h2 id="mo-sec-notebook"><NotebookPen size={17} /> {t('Discussion notebook')} <span className="faint small">({discussions.length})</span></h2>
-          <span className="spacer" />
-          {canMinutes && (
-            <button type="button" className="btn btn-sm btn-primary no-print" onClick={() => setDiscForm({ open: true })}>
-              <Plus size={14} /> {t('Add discussion note')}
-            </button>
-          )}
-        </div>
-        {discussions.length === 0 ? (
-          <Empty icon={<NotebookPen size={30} />} title={t('The notebook is empty')}>
-            {canMinutes ? t('Capture what was discussed, who is responsible and link decisions and action items.') : t('Discussion notes added by the organizer or participants will appear here.')}
-          </Empty>
-        ) : (
-          <ol className="mo-notebook">
-            {discussions.map((d, index) => (
-              <li key={d.id} className="mo-note">
-                <div className="mo-note-marker" aria-hidden>{index + 1}</div>
-                <article className="mo-note-card">
-                  <header className="mo-note-head">
-                    <div className="mo-note-title-row">
-                      <h3>{d.title}</h3>
-                      <span className="faint small"><Clock size={12} aria-hidden /> {formatLocalDateTime(d.discussionAt)}</span>
-                    </div>
-                    <div className="mo-note-meta">
-                      {d.responsible && (
-                        <span className="mo-person-inline small"><Avatar name={d.responsible.name} id={d.responsible.id} size={18} /> {t('Responsible: {name}', { name: d.responsible.name })}</span>
-                      )}
-                      {d.createdBy && <span className="faint small">{t('Added by {name}', { name: d.createdBy.name })}</span>}
-                    </div>
-                    {canMinutes && (
-                      <div className="mo-note-actions no-print">
-                        <button type="button" className="icon-btn" disabled={index === 0} onClick={() => moveDiscussion(index, -1)} aria-label={t('Move up')} title={t('Move up')}><ArrowUp size={14} /></button>
-                        <button type="button" className="icon-btn" disabled={index === discussions.length - 1} onClick={() => moveDiscussion(index, 1)} aria-label={t('Move down')} title={t('Move down')}><ArrowDown size={14} /></button>
-                        <button type="button" className="icon-btn" onClick={() => setDiscForm({ open: true, item: d })} aria-label={t('Edit discussion note')} title={t('Edit')}><Pencil size={14} /></button>
-                        <button type="button" className="icon-btn" onClick={() => setConfirming({ kind: 'discussion', item: d })} aria-label={t('Delete discussion note')} title={t('Delete')}><Trash2 size={14} /></button>
-                      </div>
-                    )}
-                  </header>
-                  {d.details && <p className="mo-pre mo-note-details">{d.details}</p>}
-                  {d.attachments.length > 0 && (
-                    <div className="mo-note-attachments">
-                      {d.attachments.map((a) => (
-                        <span key={a.id} className="mo-att-chip">
-                          <Paperclip size={12} aria-hidden />
-                          <a href={a.url} download={a.name}>{a.name}</a>
-                          <span className="faint small">{formatBytes(a.size)}</span>
-                          {canMinutes && (
-                            <button type="button" className="icon-btn icon-btn-xs no-print" aria-label={t('Remove attachment {name}', { name: a.name })} onClick={() => setConfirming({ kind: 'attachment', id: a.id, name: a.name })}>
-                              <X size={12} />
-                            </button>
-                          )}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {(d.decisions.length > 0 || d.actionItems.length > 0) && (
-                    <footer className="mo-note-links small faint">
-                      {d.decisions.length > 0 && <span>{t('{count} decision(s)', { count: d.decisions.length })}</span>}
-                      {d.actionItems.length > 0 && <span>{t('{count} action item(s)', { count: d.actionItems.length })}</span>}
-                    </footer>
-                  )}
-                </article>
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
+      {/* Minutes of Meeting (MoM) */}
+      <MomSection
+        meeting={meeting}
+        onRefresh={refresh}
+        onUpload={uploadAttachments}
+        uploading={uploading}
+        onRemoveAttachment={(attId, name) => setConfirming({ kind: 'attachment', id: attId, name })}
+      />
 
-      {/* decisions */}
-      <section className="mo-section" aria-labelledby="mo-sec-decisions">
-        <div className="mo-section-head">
-          <h2 id="mo-sec-decisions"><CircleCheck size={17} /> {t('Decisions')} <span className="faint small">({meeting.decisions.length})</span></h2>
-          <span className="spacer" />
-          {canMinutes && (
-            <button type="button" className="btn btn-sm btn-primary no-print" onClick={() => setDecForm({ open: true })}>
-              <Plus size={14} /> {t('Record decision')}
-            </button>
-          )}
-        </div>
-        {meeting.decisions.length === 0 ? (
-          <Empty icon={<CircleCheck size={28} />} title={t('No decisions recorded')} />
-        ) : (
-          <div className="mo-cards">
-            {meeting.decisions.map((d) => (
-              <article key={d.id} className="mo-card-static">
-                <header className="mo-card-head">
-                  <h3><CircleCheck size={15} aria-hidden /> {d.title}</h3>
-                  <span className="faint small">{formatLocalDateTime(d.decidedAt)}</span>
-                  {canMinutes && (
-                    <span className="mo-row-actions no-print">
-                      <button type="button" className="icon-btn" aria-label={t('Edit decision')} title={t('Edit')} onClick={() => setDecForm({ open: true, item: d })}><Pencil size={14} /></button>
-                      <button type="button" className="icon-btn" aria-label={t('Delete decision')} title={t('Delete')} onClick={() => setConfirming({ kind: 'decision', item: d })}><Trash2 size={14} /></button>
-                    </span>
-                  )}
-                </header>
-                {d.details && <p className="mo-pre small">{d.details}</p>}
-                <footer className="faint small">
-                  {d.relatedDiscussionId && discussionTitle.get(d.relatedDiscussionId) && <span>{t('From discussion: {title}', { title: discussionTitle.get(d.relatedDiscussionId) })}</span>}
-                  {d.createdBy && <span> · {t('Recorded by {name}', { name: d.createdBy.name })}</span>}
-                </footer>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* action items */}
-      <section className="mo-section" aria-labelledby="mo-sec-actions">
-        <div className="mo-section-head">
-          <h2 id="mo-sec-actions"><ListChecks size={17} /> {t('Action items')} <span className="faint small">({meeting.actionItems.length})</span></h2>
-          <span className="spacer" />
-          {canMinutes && (
-            <button type="button" className="btn btn-sm btn-primary no-print" onClick={() => setActForm({ open: true })}>
-              <Plus size={14} /> {t('Add action item')}
-            </button>
-          )}
-        </div>
-        {meeting.actionItems.length === 0 ? (
-          <Empty icon={<ListChecks size={28} />} title={t('No action items yet')}>
-            {canMinutes ? t('Add follow-ups with an owner, due date and priority. Link or create a project task when needed.') : undefined}
-          </Empty>
-        ) : (
-          <div className="mo-cards">
-            {meeting.actionItems.map((a) => {
-              const overdue = !!a.dueDate && a.dueDate < new Date().toISOString().slice(0, 10) && a.status !== 'completed' && a.status !== 'cancelled'
-              return (
-                <article key={a.id} className={`mo-card-static mo-action-card ${a.status === 'completed' ? 'mo-action-done' : ''}`}>
-                  <header className="mo-card-head">
-                    <h3>{a.title}</h3>
-                    <span className={priorityBadgeClass(a.priority)}>{priorityLabel(a.priority)}</span>
-                    {canMinutes ? (
-                      <select
-                        className="select select-sm mo-action-status no-print"
-                        value={a.status}
-                        aria-label={t('Status for {title}', { title: a.title })}
-                        onChange={async (e) => {
-                          try {
-                            await api.patch(`/meetings/${meeting.id}/actions/${a.id}`, { status: e.target.value })
-                            refresh()
-                            toast(t('Action item updated'))
-                          } catch (err) {
-                            toast((err as Error).message)
-                          }
-                        }}
-                      >
-                        {ACTION_STATUSES.map((s) => (
-                          <option key={s} value={s}>{actionStatusLabel(s)}</option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="badge">{actionStatusLabel(a.status)}</span>
-                    )}
-                    <span className="badge mo-print-show">{actionStatusLabel(a.status)}</span>
-                    {canMinutes && (
-                      <span className="mo-row-actions no-print">
-                        <button type="button" className="icon-btn" aria-label={t('Edit action item')} title={t('Edit')} onClick={() => setActForm({ open: true, item: a })}><Pencil size={14} /></button>
-                        <button type="button" className="icon-btn" aria-label={t('Delete action item')} title={t('Delete')} onClick={() => setConfirming({ kind: 'action', item: a })}><Trash2 size={14} /></button>
-                      </span>
-                    )}
-                  </header>
-                  {a.description && <p className="mo-pre small">{a.description}</p>}
-                  <div className="mo-action-meta small">
-                    <span className="mo-person-inline">
-                      <Avatar name={a.assigneeName ?? a.assignee?.name ?? '?'} id={a.assigneeId} size={20} />
-                      {a.assigneeName ?? a.assignee?.name ?? t('Unassigned')}
-                    </span>
-                    {a.assigneeEmail && <span className="faint">{a.assigneeEmail}</span>}
-                    <span className={overdue ? 'error-text' : 'faint'}>
-                      {t('Due')}: {a.dueDate ? formatLocalDate(a.dueDate) : t('No due date')}
-                      {overdue ? ` (${t('overdue')})` : ''}
-                    </span>
-                    {a.relatedDiscussionId && discussionTitle.get(a.relatedDiscussionId) && (
-                      <span className="faint">{t('From: {title}', { title: discussionTitle.get(a.relatedDiscussionId) })}</span>
-                    )}
-                    {a.issue ? (
-                      <Link to={`/issues/${a.issue.key}`} className="mo-task-link">
-                        <FileText size={13} aria-hidden /> {a.issue.key} · {a.issue.title}
-                      </Link>
-                    ) : canMinutes ? (
-                      <button type="button" className="btn btn-sm no-print" onClick={() => setTaskFor(a)}>
-                        <FileText size={13} /> {t('Create task')}
-                      </button>
-                    ) : (
-                      <span className="faint">{t('No linked task')}</span>
-                    )}
-                  </div>
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </section>
-
+      {/* attachments */}
       {/* attachments */}
       <section className="mo-section" aria-labelledby="mo-sec-files">
         <div className="mo-section-head">
@@ -1224,42 +566,6 @@ export default function MeetingDetail() {
       {participantsOpen && (
         <ParticipantsDialog meeting={meeting} onClose={() => setParticipantsOpen(false)} onDone={refresh} />
       )}
-      {discForm.open && (
-        <DiscussionDialog
-          meetingId={meeting.id}
-          discussion={discForm.item}
-          onClose={() => setDiscForm({ open: false })}
-          onDone={refresh}
-        />
-      )}
-      {decForm.open && (
-        <DecisionDialog
-          meetingId={meeting.id}
-          decision={decForm.item}
-          discussions={discussions}
-          onClose={() => setDecForm({ open: false })}
-          onDone={refresh}
-        />
-      )}
-      {actForm.open && (
-        <ActionDialog
-          meetingId={meeting.id}
-          action={actForm.item}
-          discussions={discussions}
-          defaultProjectKey={meeting.project?.key}
-          onClose={() => setActForm({ open: false })}
-          onDone={refresh}
-        />
-      )}
-      {taskFor && (
-        <CreateTaskDialog
-          meetingId={meeting.id}
-          action={taskFor}
-          defaultProjectKey={meeting.project?.key}
-          onClose={() => setTaskFor(null)}
-          onDone={refresh}
-        />
-      )}
       {confirming && (
         <Confirm
           title={confirmTitle}
@@ -1271,5 +577,459 @@ export default function MeetingDetail() {
         />
       )}
     </div>
+  )
+}
+
+function MomSection({
+  meeting,
+  onRefresh,
+  onUpload,
+  uploading,
+  onRemoveAttachment,
+}: {
+  meeting: MeetingDetailData
+  onRefresh: () => void
+  onUpload: (files: FileList | null) => void
+  uploading: boolean
+  onRemoveAttachment: (id: string, name: string) => void
+}) {
+  const toast = useToast()
+  const people = usePeople()
+  const canSaveMom = !!meeting.permissions.canSaveMom
+  const canTagMembers = !!meeting.permissions.canTagMembers
+  const canContribute = !!meeting.permissions.canContribute
+  const canAttach = meeting.permissions.canManageMinutes
+
+  interface DraftRow {
+    key: string
+    id?: string
+    text: string
+    memberIds: string[]
+  }
+
+  const buildDrafts = (m: MeetingDetailData): DraftRow[] => {
+    if (m.discussions.length === 0) {
+      return [{ key: 'row-0', text: '', memberIds: [] }]
+    }
+    return m.discussions.map((d, idx) => ({
+      key: d.id || `row-${idx}`,
+      id: d.id,
+      text: d.details || d.title,
+      memberIds: d.memberIds ?? (d.responsibleId ? [d.responsibleId] : []),
+    }))
+  }
+
+  const [rows, setRows] = useState<DraftRow[]>(() => buildDrafts(meeting))
+  const [notes, setNotes] = useState(meeting.momNotes ?? '')
+  const [recordingUrl, setRecordingUrl] = useState(meeting.recordingUrl ?? '')
+  const [saving, setSaving] = useState(false)
+  const [saveErr, setSaveErr] = useState('')
+  const [tagUserIds, setTagUserIds] = useState<string[]>([])
+  const [tagPointId, setTagPointId] = useState('')
+  const [tagging, setTagging] = useState(false)
+  const [contribText, setContribText] = useState('')
+  const [contribPointId, setContribPointId] = useState('')
+  const [contribBusy, setContribBusy] = useState(false)
+  const [editingContrib, setEditingContrib] = useState<{ id: string; content: string } | null>(null)
+
+  useEffect(() => {
+    setRows(buildDrafts(meeting))
+    setNotes(meeting.momNotes ?? '')
+    setRecordingUrl(meeting.recordingUrl ?? '')
+  }, [meeting.id, meeting.momSavedAt, meeting.momNotes, meeting.recordingUrl, meeting.discussions.length])
+
+  const allPeople = people.data ?? []
+  const addPoint = () => setRows((prev) => [...prev, { key: `new-${Date.now()}-${prev.length}`, text: '', memberIds: [] }])
+  const removePoint = (key: string) => setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== key) : [{ key: 'row-0', text: '', memberIds: [] }]))
+  const updatePointText = (key: string, text: string) => setRows((prev) => prev.map((r) => (r.key === key ? { ...r, text } : r)))
+  const togglePointMember = (key: string, uid: string) =>
+    setRows((prev) =>
+      prev.map((r) =>
+        r.key === key
+          ? { ...r, memberIds: r.memberIds.includes(uid) ? r.memberIds.filter((x) => x !== uid) : [...r.memberIds, uid] }
+          : r,
+      ),
+    )
+
+  const saveMom = async (e?: FormEvent) => {
+    e?.preventDefault()
+    setSaveErr('')
+    const trimmedRec = recordingUrl.trim()
+    if (trimmedRec && !isHttpUrl(trimmedRec)) {
+      return setSaveErr('Video recording link must start with http:// or https://')
+    }
+    const filled = rows.filter((r) => r.text.trim().length > 0)
+    if (filled.length === 0) {
+      return setSaveErr('Enter at least one discussion point before saving the MoM.')
+    }
+    setSaving(true)
+    try {
+      await api.put(`/meetings/${meeting.id}/mom`, {
+        notes: notes.trim() || null,
+        recordingUrl: trimmedRec || null,
+        points: filled.map((r) => ({ id: r.id, text: r.text.trim(), memberIds: r.memberIds })),
+      })
+      toast('Minutes of Meeting (MoM) saved')
+      onRefresh()
+    } catch (err) {
+      setSaveErr((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const tagMembers = async () => {
+    if (tagUserIds.length === 0) return
+    setTagging(true)
+    try {
+      await api.post(`/meetings/${meeting.id}/mom/members`, {
+        userIds: tagUserIds,
+        discussionId: tagPointId || null,
+      })
+      setTagUserIds([])
+      setTagPointId('')
+      toast('Member(s) tagged and notified')
+      onRefresh()
+    } catch (err) {
+      toast((err as Error).message)
+    } finally {
+      setTagging(false)
+    }
+  }
+
+  const addContribution = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!contribText.trim()) return
+    setContribBusy(true)
+    try {
+      await api.post(`/meetings/${meeting.id}/contributions`, {
+        content: contribText.trim(),
+        discussionId: contribPointId || null,
+      })
+      setContribText('')
+      setContribPointId('')
+      toast('Contribution added')
+      onRefresh()
+    } catch (err) {
+      toast((err as Error).message)
+    } finally {
+      setContribBusy(false)
+    }
+  }
+
+  const saveEditedContribution = async () => {
+    if (!editingContrib || !editingContrib.content.trim()) return
+    try {
+      await api.patch(`/meetings/${meeting.id}/contributions/${editingContrib.id}`, { content: editingContrib.content.trim() })
+      setEditingContrib(null)
+      toast('Contribution updated')
+      onRefresh()
+    } catch (err) {
+      toast((err as Error).message)
+    }
+  }
+
+  const deleteContribution = async (cid: string) => {
+    try {
+      await api.del(`/meetings/${meeting.id}/contributions/${cid}`)
+      toast('Contribution removed')
+      onRefresh()
+    } catch (err) {
+      toast((err as Error).message)
+    }
+  }
+
+  const contributions = meeting.contributions ?? []
+  const pointNumber = new Map<string, number>()
+  meeting.discussions.forEach((d, idx) => pointNumber.set(d.id, idx + 1))
+
+  return (
+    <section className="mo-section" aria-labelledby="mo-sec-mom">
+      <div className="mo-section-head">
+        <h2 id="mo-sec-mom"><NotebookPen size={17} /> Minutes of Meeting (MoM)</h2>
+        {meeting.momSavedAt && (
+          <span className="badge badge-success">
+            Saved {formatLocalDateTime(meeting.momSavedAt)}{meeting.momSavedBy ? ` · ${meeting.momSavedBy.name}` : ''}
+          </span>
+        )}
+      </div>
+
+      <form className="mom-editor-card" onSubmit={saveMom}>
+        <div className="mom-table-wrap">
+          <table className="mom-table">
+            <thead>
+              <tr>
+                <th className="mom-col-num">List of MoM</th>
+                <th>Write down pointers discussed in Meeting</th>
+                <th className="mom-col-members">Involved Members</th>
+                {canSaveMom && <th className="mom-col-act no-print"><span className="sr-only">Delete</span></th>}
+              </tr>
+            </thead>
+            <tbody>
+              {canSaveMom ? (
+                rows.map((row, idx) => (
+                  <tr key={row.key}>
+                    <td className="mom-col-num">{idx + 1}</td>
+                    <td>
+                      <textarea
+                        className="input mom-point-input"
+                        rows={2}
+                        value={row.text}
+                        onChange={(e) => updatePointText(row.key, e.target.value)}
+                        placeholder={`Discussion point ${idx + 1}…`}
+                        aria-label={`Discussion point ${idx + 1}`}
+                      />
+                    </td>
+                    <td className="mom-col-members">
+                      <div className="mom-member-list">
+                        {allPeople.map((p) => {
+                          const on = row.memberIds.includes(p.id)
+                          return (
+                            <label key={p.id} className={`mom-member-chip ${on ? 'on' : ''}`}>
+                              <input type="checkbox" checked={on} onChange={() => togglePointMember(row.key, p.id)} />
+                              <span>{p.name}</span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </td>
+                    <td className="mom-col-act no-print">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Remove point"
+                        aria-label={`Remove point ${idx + 1}`}
+                        onClick={() => removePoint(row.key)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              ) : meeting.discussions.length === 0 ? (
+                <tr>
+                  <td colSpan={3} className="faint small" style={{ textAlign: 'center', padding: 18 }}>
+                    No MoM discussion points saved yet.
+                  </td>
+                </tr>
+              ) : (
+                meeting.discussions.map((d, idx) => (
+                  <tr key={d.id}>
+                    <td className="mom-col-num">{idx + 1}</td>
+                    <td className="mo-pre small">{d.details || d.title}</td>
+                    <td className="mom-col-members small">
+                      {(d.members ?? []).length > 0
+                        ? (d.members ?? []).map((m) => m.name).join(', ')
+                        : d.responsible?.name ?? '—'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {canSaveMom && (
+          <div className="mom-actions-bar no-print">
+            <button type="button" className="btn btn-sm" onClick={addPoint}>
+              <Plus size={14} /> Add Point
+            </button>
+          </div>
+        )}
+
+        <div className="field" style={{ margin: 0 }}>
+          <label htmlFor="mom-notes">Notes (if any)</label>
+          {canSaveMom ? (
+            <textarea
+              id="mom-notes"
+              className="input"
+              rows={3}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Optional additional meeting notes…"
+            />
+          ) : (
+            <div className="mom-subcard small mo-pre">{meeting.momNotes || '—'}</div>
+          )}
+        </div>
+
+        <div className="mom-attach-grid">
+          <div className="mom-subcard">
+            <strong className="small">Video Recording Link</strong>
+            {canSaveMom ? (
+              <input
+                id="mom-recording"
+                type="url"
+                className="input"
+                value={recordingUrl}
+                onChange={(e) => setRecordingUrl(e.target.value)}
+                placeholder="https://..."
+                aria-label="Video recording link"
+              />
+            ) : null}
+            {meeting.recordingUrl ? (
+              <a href={meeting.recordingUrl} target="_blank" rel="noopener noreferrer" className="small" style={{ overflowWrap: 'anywhere' }}>
+                {meeting.recordingUrl}
+              </a>
+            ) : (
+              !canSaveMom && <span className="faint small">No recording link added.</span>
+            )}
+          </div>
+
+          <div className="mom-subcard">
+            <div className="row">
+              <strong className="small">File Attachments ({meeting.attachments.length})</strong>
+              <span className="spacer" />
+              {canAttach && (
+                <label className={`btn btn-sm no-print ${uploading ? 'disabled' : ''}`}>
+                  <Paperclip size={13} /> {uploading ? t('Uploading…') : 'Upload file'}
+                  <input type="file" multiple className="mo-sr-file" disabled={uploading} onChange={(e) => { onUpload(e.target.files); e.target.value = '' }} />
+                </label>
+              )}
+            </div>
+            {meeting.attachments.length === 0 ? (
+              <span className="faint small">No files uploaded yet.</span>
+            ) : (
+              <div className="mo-note-attachments" style={{ marginTop: 0 }}>
+                {meeting.attachments.map((a) => (
+                  <span key={a.id} className="mo-att-chip">
+                    <Paperclip size={12} aria-hidden />
+                    <a href={a.url} download={a.name}>{a.name}</a>
+                    <span className="faint small">{formatBytes(a.size)}</span>
+                    {canAttach && (
+                      <button type="button" className="icon-btn icon-btn-xs no-print" aria-label={`Remove ${a.name}`} onClick={() => onRemoveAttachment(a.id, a.name)}>
+                        <X size={12} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {canSaveMom && (
+          <div className="mom-actions-bar no-print">
+            {saveErr && <span className="error-text small" role="alert">{saveErr}</span>}
+            <span className="spacer" />
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Saving MoM…' : 'Save MoM'}
+            </button>
+          </div>
+        )}
+      </form>
+
+      {/* Add Members After the Meeting */}
+      {canTagMembers && (
+        <div className="mom-tag-row no-print">
+          <div className="field" style={{ margin: 0, flex: '2 1 260px' }}>
+            <span className="field-label">Add members after the meeting</span>
+            <div className="mom-member-list">
+              {allPeople.map((p) => {
+                const on = tagUserIds.includes(p.id)
+                return (
+                  <label key={p.id} className={`mom-member-chip ${on ? 'on' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={() => setTagUserIds((ids) => (ids.includes(p.id) ? ids.filter((x) => x !== p.id) : [...ids, p.id]))}
+                    />
+                    <span>{p.name}</span>
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+          <div className="field" style={{ margin: 0, minWidth: 180 }}>
+            <label htmlFor="mom-tag-point">Associate with MoM point</label>
+            <select id="mom-tag-point" className="select" value={tagPointId} onChange={(e) => setTagPointId(e.target.value)}>
+              <option value="">General MoM</option>
+              {meeting.discussions.map((d, idx) => (
+                <option key={d.id} value={d.id}>#{idx + 1} · {(d.details || d.title).slice(0, 40)}</option>
+              ))}
+            </select>
+          </div>
+          <button type="button" className="btn" disabled={tagging || tagUserIds.length === 0} onClick={tagMembers}>
+            {tagging ? 'Tagging…' : 'Tag member(s)'}
+          </button>
+        </div>
+      )}
+
+      {/* Post-Meeting Contributions by Involved Members */}
+      <div style={{ marginTop: 18 }}>
+        <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>Post-Meeting Contributions ({contributions.length})</h3>
+        {contributions.length === 0 ? (
+          <p className="faint small" style={{ margin: 0 }}>No member contributions yet.</p>
+        ) : (
+          <div className="mom-contrib-list">
+            {contributions.map((c) => {
+              const ptNum = c.discussionId ? pointNumber.get(c.discussionId) : undefined
+              const isEditing = editingContrib?.id === c.id
+              return (
+                <article key={c.id} className="mom-contrib-card">
+                  <div className="mom-contrib-head">
+                    <Avatar name={c.author.name} id={c.author.id} size={22} />
+                    <strong className="small">{c.author.name}</strong>
+                    {c.author.department && <span className="faint small">{c.author.department}</span>}
+                    {ptNum && <span className="badge">MoM #{ptNum}</span>}
+                    <span className="faint small">{formatLocalDateTime(c.createdAt)}</span>
+                    {c.canEdit && (
+                      <span className="mo-row-actions no-print">
+                        <button type="button" className="icon-btn" title="Edit contribution" aria-label="Edit contribution" onClick={() => setEditingContrib({ id: c.id, content: c.content })}>
+                          <Pencil size={13} />
+                        </button>
+                        <button type="button" className="icon-btn" title="Delete contribution" aria-label="Delete contribution" onClick={() => deleteContribution(c.id)}>
+                          <Trash2 size={13} />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  {isEditing ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <textarea className="input" rows={2} value={editingContrib.content} onChange={(e) => setEditingContrib({ ...editingContrib, content: e.target.value })} />
+                      <div className="row" style={{ gap: 6 }}>
+                        <button type="button" className="btn btn-sm btn-primary" onClick={saveEditedContribution}>Save</button>
+                        <button type="button" className="btn btn-sm" onClick={() => setEditingContrib(null)}>Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mo-pre small" style={{ margin: 0 }}>{c.content}</p>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        )}
+
+        {canContribute && (
+          <form className="mom-contrib-form no-print" onSubmit={addContribution}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <label htmlFor="mom-contrib-point" className="small" style={{ fontWeight: 600 }}>Add your contribution / update</label>
+              <select id="mom-contrib-point" className="select select-sm" style={{ width: 'auto' }} value={contribPointId} onChange={(e) => setContribPointId(e.target.value)}>
+                <option value="">General MoM</option>
+                {meeting.discussions.map((d, idx) => (
+                  <option key={d.id} value={d.id}>MoM #{idx + 1}</option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              className="input"
+              rows={2}
+              value={contribText}
+              onChange={(e) => setContribText(e.target.value)}
+              placeholder="Add an update, clarification, or additional point…"
+              required
+            />
+            <div className="row">
+              <span className="faint small">Original organizer MoM content remains intact.</span>
+              <span className="spacer" />
+              <button type="submit" className="btn btn-sm btn-primary" disabled={contribBusy || !contribText.trim()}>
+                {contribBusy ? 'Posting…' : 'Add Contribution'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </section>
   )
 }
