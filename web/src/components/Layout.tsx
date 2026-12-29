@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Search, House, FolderKanban, Plus, Moon, Sun, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
+  Search, House, FolderKanban, Plus, Palette, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
   Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen,
 } from 'lucide-react'
 import { Boxes, FlaskConical } from 'lucide-react'
@@ -16,6 +16,8 @@ import CommandPalette from './CommandPalette'
 import IssueView from './IssueView'
 import SidebarResizeHandle from './SidebarResizeHandle'
 import { TimerChip } from './Timer'
+import { AppearanceControls } from './AppearanceControls'
+import { toggleLightDark, useAppearance } from '../appearance'
 
 const CreateCtx = createContext<(d?: CreateDefaults) => void>(() => {})
 /** Opens the "create issue" dialog with defaults (project, status, sprint, …). */
@@ -35,73 +37,8 @@ export function useOpenIssue() {
   )
 }
 
-export type ThemeChoice = 'light' | 'dark' | 'system'
-
-const THEME_EVENT = 'pms-theme-change'
-
-export function resolvedTheme(choice: ThemeChoice): 'light' | 'dark' {
-  if (choice === 'system') {
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  }
-  return choice
-}
-
-export function readThemeChoice(): ThemeChoice {
-  try {
-    const saved = localStorage.getItem('tc-theme')
-    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved
-  } catch {
-    /* ignore */
-  }
-  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
-}
-
-export function applyThemeChoice(choice: ThemeChoice) {
-  document.documentElement.dataset.theme = resolvedTheme(choice)
-  try {
-    localStorage.setItem('tc-theme', choice)
-  } catch {
-    /* ignore */
-  }
-  window.dispatchEvent(new CustomEvent<ThemeChoice>(THEME_EVENT, { detail: choice }))
-}
-
 export function toggleTheme() {
-  const next: ThemeChoice = resolvedTheme(readThemeChoice()) === 'dark' ? 'light' : 'dark'
-  applyThemeChoice(next)
-}
-
-export function useThemeChoice(): [ThemeChoice, 'light' | 'dark'] {
-  const [choice, setChoice] = useState<ThemeChoice>(readThemeChoice)
-  const [effective, setEffective] = useState<'light' | 'dark'>(() => resolvedTheme(readThemeChoice()))
-
-  useEffect(() => {
-    const sync = (next?: ThemeChoice) => {
-      const c = next ?? readThemeChoice()
-      const eff = resolvedTheme(c)
-      document.documentElement.dataset.theme = eff
-      setChoice(c)
-      setEffective(eff)
-    }
-    const onCustom = (e: Event) => sync((e as CustomEvent<ThemeChoice>).detail)
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'tc-theme' || e.key === null) sync()
-    }
-    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
-    const onMedia = () => {
-      if (readThemeChoice() === 'system') sync('system')
-    }
-    window.addEventListener(THEME_EVENT, onCustom)
-    window.addEventListener('storage', onStorage)
-    mq?.addEventListener('change', onMedia)
-    return () => {
-      window.removeEventListener(THEME_EVENT, onCustom)
-      window.removeEventListener('storage', onStorage)
-      mq?.removeEventListener('change', onMedia)
-    }
-  }, [])
-
-  return [choice, effective]
+  toggleLightDark()
 }
 
 export default function Layout() {
@@ -154,10 +91,8 @@ export default function Layout() {
   const p = project.data
   const pk = p?.key ?? projectKey?.toUpperCase()
 
-  const [, theme] = useThemeChoice()
-  const onToggleTheme = () => {
-    toggleTheme()
-  }
+  // Keep Appearance preferences synced with /me on initial load & login
+  useAppearance()
 
   return (
     <ActiveOrgProvider>
@@ -195,15 +130,7 @@ export default function Layout() {
             </button>
             <TimerChip />
             <Notifications />
-            <button
-              type="button"
-              className="icon-btn topbar-icon-btn theme-btn"
-              onClick={onToggleTheme}
-              title={theme === 'dark' ? t('Switch to light mode') : t('Switch to dark mode')}
-              aria-label={t('Toggle dark mode')}
-            >
-              {theme === 'dark' ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
-            </button>
+            <AppearanceMenu />
             {user && <UserMenu name={user.name} id={user.id} email={user.email} isAdmin={isAdmin} onLogout={logout} />}
           </div>
         </header>
@@ -341,6 +268,38 @@ function IssuePanel({ issueKey, onClose, onOpen }: { issueKey: string; onClose: 
       </div>
       <IssueView key={issueKey} issueKey={issueKey} onOpen={onOpen} inPanel />
     </section>
+  )
+}
+
+function AppearanceMenu() {
+  const [el, setEl] = useState<HTMLButtonElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const close = useCallback(() => setOpen(false), [])
+  return (
+    <>
+      <button
+        ref={setEl}
+        type="button"
+        className="icon-btn topbar-icon-btn theme-btn"
+        onClick={() => setOpen((o) => !o)}
+        title="Appearance"
+        aria-label="Appearance"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+      >
+        <Palette size={17} aria-hidden />
+      </button>
+      {open && (
+        <Popover anchor={el} onClose={close} align="end" width={296}>
+          <div className="ap-pop">
+            <div className="ap-pop-head">
+              <strong>Appearance</strong>
+            </div>
+            <AppearanceControls compact />
+          </div>
+        </Popover>
+      )}
+    </>
   )
 }
 

@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, BookOpen, CalendarDays, CalendarOff, Camera, Check, Copy, Download, ExternalLink, KeyRound, Lock, Palette, ShieldCheck, Trash, User } from 'lucide-react'
 import { api, ago, shortDate, type Me } from '../api'
 import { Avatar, Confirm, ErrorBox, Loading, PasswordInput, useMe, useSetup, useToast } from '../ui'
-import { applyThemeChoice, useThemeChoice, type ThemeChoice } from '../components/Layout'
+import { AppearanceControls } from '../components/AppearanceControls'
 import { providerName, type SignInMethods } from '../components/Sso'
 import { SecuritySettings } from '../components/Security'
 import { CalendarFeedsSettings } from '../components/CalendarFeeds'
@@ -405,29 +405,10 @@ function PasswordSection() {
 
 // ---- appearance ----
 
-const THEME_OPTIONS: { id: ThemeChoice; label: string }[] = [
-  { id: 'light', label: 'Light' },
-  { id: 'dark', label: 'Dark' },
-  { id: 'system', label: 'System' },
-]
-
 function AppearanceSection() {
-  const [theme] = useThemeChoice()
   return (
-    <Section id="appearance" icon={<Palette size={16} />} title={t('Appearance')} desc={t('Saved in this browser only.')}>
-      <div className="field st-appearance-field">
-        <label htmlFor="st-theme-select">{t('Theme')}</label>
-        <select
-          id="st-theme-select"
-          className="select"
-          value={theme}
-          onChange={(e) => applyThemeChoice(e.target.value as ThemeChoice)}
-        >
-          {THEME_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>{opt.label}</option>
-          ))}
-        </select>
-      </div>
+    <Section id="appearance" icon={<Palette size={16} />} title={t('Appearance')} desc="Saved to your account and synced across devices.">
+      <AppearanceControls />
     </Section>
   )
 }
