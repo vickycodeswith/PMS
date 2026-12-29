@@ -703,7 +703,7 @@ test('assets: a set with a type, assets, what depends on what, and an issue abou
     return (await r.json()).key as string
   })
   await page.goto(`/issues/${key}`)
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.locator('.side-field').filter({ has: page.locator('.sf-label', { hasText: /^Assets$/ }) }).getByRole('button', { name: 'Add', exact: true }).click()
   await page.getByLabel('Find an asset').fill('MacBook')
   await page.getByRole('button', { name: /LT-0001/ }).click()
   await expect(page.getByRole('link', { name: 'LT-0001' })).toBeVisible()

@@ -3,13 +3,13 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Building2, CalendarDays, ChevronLeft, Clock, Download, FolderKanban, History,
-  MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, Users, X,
+  Building2, CalendarDays, ChevronDown, ChevronLeft, Clock, Download, FolderKanban, History,
+  MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, UserPlus, Users, Video, X,
 } from 'lucide-react'
 import {
-  api, dateTime, shortDate, type MeetingAttendance, type MeetingDetail as MeetingDetailData, type MeetingStatus, type Person,
+  api, dateTime, type MeetingAttendance, type MeetingDetail as MeetingDetailData, type MeetingStatus, type Person,
 } from '../api'
-import { Avatar, Confirm, Empty, ErrorBox, Loading, Modal, useMe, usePeople, useToast } from '../ui'
+import { Avatar, Confirm, Empty, ErrorBox, Loading, Modal, PopButton, useMe, usePeople, useToast } from '../ui'
 import {
   ATTENDANCES, MEETING_STATUSES, MeetingEditor, attendanceLabel, formatBytes, formatDuration,
   formatLocalDate, formatMeetingWhen, meetingStatusLabel, meetingTypeLabel, statusBadgeClass,
@@ -22,6 +22,19 @@ function formatLocalDateTime(iso: string): string {
 
 function isHttpUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim())
+}
+
+function attendanceBadgeClass(att: MeetingAttendance): string {
+  switch (att) {
+    case 'attended':
+    case 'accepted':
+      return 'badge mo-att-badge mo-att-positive'
+    case 'declined':
+    case 'absent':
+      return 'badge mo-att-badge mo-att-negative'
+    default:
+      return 'badge mo-att-badge'
+  }
 }
 
 const EVENT_LABELS: Record<string, () => string> = {
@@ -137,6 +150,220 @@ function ParticipantsDialog({
   )
 }
 
+// ---- compact involved members dropdown ----
+
+function InvolvedMembersSelect({
+  people,
+  selectedIds,
+  onToggle,
+  onClear,
+  pointIndex,
+}: {
+  people: Person[]
+  selectedIds: string[]
+  onToggle: (userId: string) => void
+  onClear: () => void
+  pointIndex: number
+}) {
+  const [search, setSearch] = useState('')
+  const selectedPeople = useMemo(() => {
+    const byId = new Map(people.map((p) => [p.id, p]))
+    return selectedIds.map((id) => byId.get(id)).filter((p): p is Person => Boolean(p))
+  }, [people, selectedIds])
+  const needle = search.trim().toLowerCase()
+  const filtered = people.filter((p) => !needle || `${p.name} ${p.email ?? ''}`.toLowerCase().includes(needle))
+
+  const triggerLabel = (
+    <span className="mom-ms-trigger-content">
+      {selectedIds.length === 0 ? (
+        <span className="faint">Select members</span>
+      ) : (
+        <span className="mom-ms-chips">
+          {selectedPeople.slice(0, 2).map((p) => (
+            <span key={p.id} className="mom-ms-chip">{p.name}</span>
+          ))}
+          {selectedIds.length > Math.min(2, selectedPeople.length) && (
+            <span className="mom-ms-chip mom-ms-count">
+              +{selectedIds.length - Math.min(2, selectedPeople.length)}
+            </span>
+          )}
+        </span>
+      )}
+      <ChevronDown size={13} className="mom-ms-caret" aria-hidden />
+    </span>
+  )
+
+  return (
+    <PopButton
+      className="btn btn-sm mom-ms-trigger"
+      title={`Involved Members for point ${pointIndex + 1}`}
+      label={triggerLabel}
+      width={270}
+      align="end"
+    >
+      {(close) => (
+        <div className="mom-popover-body">
+          <div className="mom-popover-head">
+            <span className="small"><strong>Involved Members</strong></span>
+            <span className="spacer" />
+            {selectedIds.length > 0 && (
+              <button type="button" className="btn btn-sm btn-ghost mom-link-btn" onClick={onClear}>Clear</button>
+            )}
+          </div>
+          {people.length > 6 && (
+            <input
+              type="search"
+              className="input input-sm"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter members…"
+              aria-label="Filter members"
+            />
+          )}
+          <div className="mom-popover-list" role="group" aria-label={`Members for point ${pointIndex + 1}`}>
+            {filtered.map((p) => {
+              const on = selectedIds.includes(p.id)
+              return (
+                <label key={p.id} className={`mom-popover-row ${on ? 'on' : ''}`}>
+                  <input type="checkbox" checked={on} onChange={() => onToggle(p.id)} />
+                  <Avatar name={p.name} id={p.id} size={18} decorative />
+                  <span className="mom-popover-name">{p.name}</span>
+                </label>
+              )
+            })}
+            {filtered.length === 0 && <div className="faint small mom-popover-empty">No matching people</div>}
+          </div>
+          <div className="mom-popover-foot">
+            <span className="faint small">{selectedIds.length} selected</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={close}>Done</button>
+          </div>
+        </div>
+      )}
+    </PopButton>
+  )
+}
+
+// ---- compact tag members popover ----
+
+function TagMembersPopover({
+  meeting,
+  people,
+  onTagged,
+}: {
+  meeting: MeetingDetailData
+  people: Person[]
+  onTagged: () => void
+}) {
+  const toast = useToast()
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [pointId, setPointId] = useState('')
+  const [search, setSearch] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const needle = search.trim().toLowerCase()
+  const filtered = people.filter((p) => !needle || `${p.name} ${p.email ?? ''}`.toLowerCase().includes(needle))
+
+  const toggle = (uid: string) => {
+    setSelectedIds((prev) => (prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]))
+  }
+
+  const submit = async (close: () => void) => {
+    if (selectedIds.length === 0) return
+    setBusy(true)
+    setErr('')
+    try {
+      await api.post(`/meetings/${meeting.id}/mom/members`, {
+        userIds: selectedIds,
+        discussionId: pointId || null,
+      })
+      setSelectedIds([])
+      setPointId('')
+      setSearch('')
+      toast('Member(s) tagged and notified')
+      onTagged()
+      close()
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <PopButton
+      className="btn btn-sm no-print"
+      width={310}
+      align="end"
+      label={(
+        <>
+          <UserPlus size={13} aria-hidden />
+          <span>Tag Members</span>
+          {selectedIds.length > 0 && <span className="mom-ms-chip mom-ms-count">{selectedIds.length}</span>}
+          <ChevronDown size={13} aria-hidden />
+        </>
+      )}
+    >
+      {(close) => (
+        <div className="mom-popover-body">
+          <div className="mom-popover-head">
+            <span className="small"><strong>Tag members after meeting</strong></span>
+          </div>
+          {people.length > 6 && (
+            <input
+              type="search"
+              className="input input-sm"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search people…"
+              aria-label="Search people to tag"
+            />
+          )}
+          <div className="mom-popover-list" role="group" aria-label="Members to tag">
+            {filtered.map((p) => {
+              const on = selectedIds.includes(p.id)
+              return (
+                <label key={p.id} className={`mom-popover-row ${on ? 'on' : ''}`}>
+                  <input type="checkbox" checked={on} onChange={() => toggle(p.id)} />
+                  <Avatar name={p.name} id={p.id} size={18} decorative />
+                  <span className="mom-popover-name">{p.name}</span>
+                </label>
+              )
+            })}
+            {filtered.length === 0 && <div className="faint small mom-popover-empty">No matching people</div>}
+          </div>
+          <div className="mom-popover-field">
+            <label htmlFor="mom-tag-point-pop" className="small faint">Associate with MoM point</label>
+            <select
+              id="mom-tag-point-pop"
+              className="select select-sm"
+              value={pointId}
+              onChange={(e) => setPointId(e.target.value)}
+            >
+              <option value="">General MoM</option>
+              {meeting.discussions.map((d, idx) => (
+                <option key={d.id} value={d.id}>#{idx + 1} · {(d.details || d.title).slice(0, 40)}</option>
+              ))}
+            </select>
+          </div>
+          {err && <span className="error-text small" role="alert">{err}</span>}
+          <div className="mom-popover-foot">
+            <span className="faint small">{selectedIds.length} selected</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={busy || selectedIds.length === 0}
+              onClick={() => submit(close)}
+            >
+              {busy ? 'Tagging…' : 'Tag selected members'}
+            </button>
+          </div>
+        </div>
+      )}
+    </PopButton>
+  )
+}
+
 // ---- main page ----
 
 type ConfirmTarget =
@@ -162,23 +389,43 @@ export default function MeetingDetail() {
       document.title = prev
     }
   }, [meeting?.title])
+
   const [editing, setEditing] = useState(false)
   const [participantsOpen, setParticipantsOpen] = useState(false)
   const [confirming, setConfirming] = useState<ConfirmTarget | null>(null)
   const [uploading, setUploading] = useState(false)
   const [statusBusy, setStatusBusy] = useState(false)
+  const [attUserId, setAttUserId] = useState('')
+  const [attStatus, setAttStatus] = useState<MeetingAttendance>('invited')
+  const [attBusy, setAttBusy] = useState(false)
+
+  const currentUserId = me?.user?.id
+
+  const editableParticipants = useMemo(() => {
+    if (!meeting) return []
+    if (meeting.permissions.canManageParticipants) return meeting.participants
+    if (meeting.permissions.canUpdateOwnAttendance && currentUserId) {
+      return meeting.participants.filter((p) => p.userId === currentUserId)
+    }
+    return []
+  }, [meeting, currentUserId])
+
+  useEffect(() => {
+    if (editableParticipants.length === 0) {
+      setAttUserId('')
+      return
+    }
+    const existing = editableParticipants.find((p) => p.userId === attUserId)
+    const target = existing ?? editableParticipants[0]
+    if (target.userId !== attUserId) setAttUserId(target.userId)
+    setAttStatus(target.attendance)
+  }, [editableParticipants, attUserId])
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['meeting', id] })
     qc.invalidateQueries({ queryKey: ['meetings'] })
   }
 
-  const discussions = meeting?.discussions ?? []
-  const discussionTitle = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const d of discussions) m.set(d.id, d.title)
-    return m
-  }, [discussions])
   const participantsById = useMemo(() => {
     const m = new Map<string, string>()
     for (const p of meeting?.participants ?? []) m.set(p.userId, p.name)
@@ -200,8 +447,8 @@ export default function MeetingDetail() {
   }
 
   const perms = meeting.permissions
-  const canMinutes = perms.canManageMinutes
-  const currentUserId = me?.user?.id
+  const selectedParticipant = editableParticipants.find((p) => p.userId === attUserId)
+  const attendanceUnchanged = !selectedParticipant || selectedParticipant.attendance === attStatus
 
   const changeStatus = async (status: MeetingStatus) => {
     setStatusBusy(true)
@@ -216,13 +463,23 @@ export default function MeetingDetail() {
     }
   }
 
-  const setAttendance = async (userId: string, attendance: MeetingAttendance) => {
+  const handleAttParticipantChange = (userId: string) => {
+    setAttUserId(userId)
+    const found = editableParticipants.find((p) => p.userId === userId)
+    if (found) setAttStatus(found.attendance)
+  }
+
+  const saveAttendance = async () => {
+    if (!attUserId || attendanceUnchanged) return
+    setAttBusy(true)
     try {
-      await api.patch(`/meetings/${meeting.id}/participants/${userId}`, { attendance })
+      await api.patch(`/meetings/${meeting.id}/participants/${attUserId}`, { attendance: attStatus })
       refresh()
       toast(t('Attendance updated'))
     } catch (e) {
       toast((e as Error).message)
+    } finally {
+      setAttBusy(false)
     }
   }
 
@@ -308,97 +565,155 @@ export default function MeetingDetail() {
         </div>
       </div>
 
-      <header className="mo-detail-title">
-        <h1>{meeting.title}</h1>
-        <div className="mo-detail-badges">
-          <span className={`badge ${meeting.meetingType === 'project' ? 'badge-accent' : ''}`}>
-            {meeting.meetingType === 'project' ? <FolderKanban size={12} /> : <Building2 size={12} />} {meetingTypeLabel(meeting.meetingType)}
-          </span>
-          <span className={statusBadgeClass(meeting.status)}>{meetingStatusLabel(meeting.status)}</span>
-          {meeting.organization && (
-            <span className="badge">
-              <Building2 size={12} /> {meeting.organization.name}
-            </span>
-          )}
-          {meeting.roomNumber && (
-            <span className="badge">
-              <MapPin size={12} /> Room {meeting.roomNumber}
-            </span>
-          )}
-          {meeting.project && (
-            <Link to={`/projects/${meeting.project.key}`} className="badge badge-accent mo-project-link">
-              {meeting.project.key} · {meeting.project.name}
-            </Link>
-          )}
-        </div>
-      </header>
-
-      <section className="mo-info-grid" aria-label={t('Meeting details')}>
-        <div className="mo-info-card">
-          <h2><CalendarDays size={16} /> {t('When')}</h2>
-          <p className="mo-info-main">{formatMeetingWhen(meeting)}</p>
-          <p className="faint small">{formatLocalDate(meeting.date)} · {meeting.startTime}–{meeting.endTime} ({meeting.timeZone})</p>
-          <p className="small"><Clock size={14} aria-hidden /> {t('Duration')}: <strong>{formatDuration(meeting.durationSeconds)}</strong> ({meeting.durationMinutes} min)</p>
-          {perms.canEdit ? (
-            <div className="mo-status-inline no-print">
-              <label htmlFor="mo-quick-status" className="small faint">{t('Status')}</label>
-              <select id="mo-quick-status" className="select select-sm" value={meeting.status} disabled={statusBusy} onChange={(e) => changeStatus(e.target.value as MeetingStatus)}>
-                {MEETING_STATUSES.map((s) => (
-                  <option key={s.id} value={s.id}>{s.label()}</option>
-                ))}
-              </select>
+      {/* 1. Compact MoM Header */}
+      <header className="mo-header-card" aria-label="Agenda of MoM">
+        <div className="mo-header-top">
+          <div className="mo-header-main">
+            <div className="mo-header-eyebrow">
+              <span>Agenda of MoM</span>
+              <span className={`badge ${meeting.meetingType === 'project' ? 'badge-accent' : ''}`}>
+                {meeting.meetingType === 'project' ? <FolderKanban size={11} /> : <Building2 size={11} />} {meetingTypeLabel(meeting.meetingType)}
+              </span>
+              {meeting.organization && (
+                <span className="badge">
+                  <Building2 size={11} /> {meeting.organization.name}
+                </span>
+              )}
+              {meeting.project && (
+                <Link to={`/projects/${meeting.project.key}`} className="badge badge-accent mo-project-link">
+                  {meeting.project.key} · {meeting.project.name}
+                </Link>
+              )}
             </div>
-          ) : null}
+            <h1>{meeting.title}</h1>
+            {meeting.description && <p className="mo-header-agenda mo-pre">{meeting.description}</p>}
+          </div>
+
+          <div className="mo-header-status">
+            {perms.canEdit ? (
+              <div className="mo-inline-ctrl no-print">
+                <label htmlFor="mo-quick-status" className="mo-inline-label">{t('Status')}</label>
+                <select
+                  id="mo-quick-status"
+                  className="select select-sm"
+                  value={meeting.status}
+                  disabled={statusBusy}
+                  onChange={(e) => changeStatus(e.target.value as MeetingStatus)}
+                >
+                  {MEETING_STATUSES.map((s) => (
+                    <option key={s.id} value={s.id}>{s.label()}</option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+            <span className={`${statusBadgeClass(meeting.status)} ${perms.canEdit ? 'mo-print-show' : ''}`}>
+              {meetingStatusLabel(meeting.status)}
+            </span>
+          </div>
         </div>
-        <div className="mo-info-card">
-          <h2><Users size={16} /> {t('People')}</h2>
-          <p className="small">
-            {t('Organizer')}:{' '}
+
+        <div className="mo-meta-strip">
+          <span className="mo-meta-item" title={formatMeetingWhen(meeting)}>
+            <CalendarDays size={13} aria-hidden />
+            <span>{formatLocalDate(meeting.date)}</span>
+          </span>
+          <span className="mo-meta-item">
+            <Clock size={13} aria-hidden />
+            <span>{meeting.startTime}–{meeting.endTime}</span>
+            <span className="faint">({formatDuration(meeting.durationSeconds)})</span>
+          </span>
+          <span className="mo-meta-item">
+            <Users size={13} aria-hidden />
+            <span className="faint">{t('Organizer')}:</span>
             {meeting.organizer ? (
-              <span className="mo-person-inline"><Avatar name={meeting.organizer.name} id={meeting.organizer.id} size={20} /> {meeting.organizer.name}</span>
+              <span className="mo-person-inline">
+                <Avatar name={meeting.organizer.name} id={meeting.organizer.id} size={18} decorative />
+                <span>{meeting.organizer.name}</span>
+              </span>
             ) : (
               <span className="faint">{t('None')}</span>
             )}
-          </p>
-          <p className="small">{t('Participants')}: <strong>{meeting.participants.length}</strong></p>
-          {meeting.organization && (
-            <p className="small"><Building2 size={14} aria-hidden /> Organization: <strong>{meeting.organization.name}</strong></p>
-          )}
+          </span>
           {meeting.roomNumber && (
-            <p className="small"><MapPin size={14} aria-hidden /> Room: <strong>{meeting.roomNumber}</strong></p>
+            <span className="mo-meta-item">
+              <MapPin size={13} aria-hidden />
+              <span>Room {meeting.roomNumber}</span>
+            </span>
           )}
           {meeting.location && (
-            <p className="small">
-              <MapPin size={14} aria-hidden /> {t('Location')}:{' '}
+            <span className="mo-meta-item mo-meta-loc">
+              <MapPin size={13} aria-hidden />
               {isHttpUrl(meeting.location) ? (
                 <a href={meeting.location} target="_blank" rel="noopener noreferrer">{meeting.location}</a>
               ) : (
                 <span>{meeting.location}</span>
               )}
-            </p>
+            </span>
           )}
-          {meeting.description && (
-            <details className="mo-desc">
-              <summary className="small">{t('Description / agenda')}</summary>
-              <p className="mo-pre small">{meeting.description}</p>
-            </details>
-          )}
+          <span className="mo-meta-item faint">
+            <span>{meeting.timeZone}</span>
+          </span>
         </div>
-      </section>
 
-      {/* participants */}
+        {editableParticipants.length > 0 && (
+          <div className="mo-att-bar no-print" role="group" aria-label="Update attendance">
+            <span className="mo-inline-label">Attendance</span>
+            <select
+              className="select select-sm mo-att-person-select"
+              aria-label="Select participant"
+              value={attUserId}
+              disabled={editableParticipants.length === 1}
+              onChange={(e) => handleAttParticipantChange(e.target.value)}
+            >
+              {editableParticipants.map((p) => (
+                <option key={p.userId} value={p.userId}>{p.name}</option>
+              ))}
+            </select>
+            <select
+              className="select select-sm mo-att-status-select"
+              aria-label="Select attendance status"
+              value={attStatus}
+              disabled={attBusy || !attUserId}
+              onChange={(e) => setAttStatus(e.target.value as MeetingAttendance)}
+            >
+              {ATTENDANCES.map((a) => (
+                <option key={a} value={a}>{attendanceLabel(a)}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={attBusy || attendanceUnchanged}
+              onClick={saveAttendance}
+            >
+              {attBusy ? 'Saving…' : 'Update'}
+            </button>
+          </div>
+        )}
+      </header>
+
+      {/* 2. Minutes of Meeting (MoM) */}
+      <MomSection
+        meeting={meeting}
+        onRefresh={refresh}
+        onUpload={uploadAttachments}
+        uploading={uploading}
+        onRemoveAttachment={(attId, name) => setConfirming({ kind: 'attachment', id: attId, name })}
+      />
+
+      {/* 3. Participants (moved below MoM) */}
       <section className="mo-section" aria-labelledby="mo-sec-participants">
         <div className="mo-section-head">
-          <h2 id="mo-sec-participants"><Users size={17} /> {t('Participants')} <span className="faint small">({meeting.participants.length})</span></h2>
+          <h2 id="mo-sec-participants"><Users size={15} /> {t('Participants')} <span className="faint small">({meeting.participants.length})</span></h2>
           <span className="spacer" />
           {perms.canManageParticipants && (
             <button type="button" className="btn btn-sm no-print" onClick={() => setParticipantsOpen(true)}>
-              <Pencil size={13} /> {t('Manage participants')}
+              <Pencil size={12} /> {t('Manage participants')}
             </button>
           )}
         </div>
         {meeting.participants.length === 0 ? (
-          <Empty icon={<Users size={28} />} title={t('No participants yet')} />
+          <div className="mo-empty-inline faint small">{t('No participants yet')}</div>
         ) : (
           <div className="mo-table-wrap">
             <table className="list mo-table mo-participants-table">
@@ -411,106 +726,25 @@ export default function MeetingDetail() {
                 </tr>
               </thead>
               <tbody>
-                {meeting.participants.map((p) => {
-                  const canSet = perms.canManageParticipants || (perms.canUpdateOwnAttendance && p.userId === currentUserId)
-                  return (
-                    <tr key={p.userId}>
-                      <td>
-                        <div className="adm-person">
-                          <Avatar name={p.name} id={p.userId} size={26} />
-                          <div>
-                            <div className="adm-person-name">
-                              {p.name}
-                              {p.userId === meeting.organizerId && <span className="badge">{t('Organizer')}</span>}
-                              {p.addedAfterMeeting && <span className="badge">Tagged after meeting</span>}
-                            </div>
-                            <div className="faint small mo-show-sm">{p.email}</div>
-                            {(p.designation || p.department) && (
-                              <div className="faint small">{[p.designation, p.department].filter(Boolean).join(' · ')}</div>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="mo-hide-sm small">{p.email ?? <span className="faint">—</span>}</td>
-                      <td className="mo-hide-sm small">{p.role}</td>
-                      <td>
-                        {canSet ? (
-                          <select
-                            className="select select-sm mo-att-select no-print"
-                            value={p.attendance}
-                            aria-label={t('Attendance for {name}', { name: p.name })}
-                            onChange={(e) => setAttendance(p.userId, e.target.value as MeetingAttendance)}
-                          >
-                            {ATTENDANCES.map((a) => (
-                              <option key={a} value={a}>{attendanceLabel(a)}</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="badge mo-print-only-inline">{attendanceLabel(p.attendance)}</span>
-                        )}
-                        <span className="badge mo-print-show">{attendanceLabel(p.attendance)}</span>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Minutes of Meeting (MoM) */}
-      <MomSection
-        meeting={meeting}
-        onRefresh={refresh}
-        onUpload={uploadAttachments}
-        uploading={uploading}
-        onRemoveAttachment={(attId, name) => setConfirming({ kind: 'attachment', id: attId, name })}
-      />
-
-      {/* attachments */}
-      {/* attachments */}
-      <section className="mo-section" aria-labelledby="mo-sec-files">
-        <div className="mo-section-head">
-          <h2 id="mo-sec-files"><Paperclip size={17} /> {t('Attachments')} <span className="faint small">({meeting.attachments.length})</span></h2>
-          <span className="spacer" />
-          {canMinutes && (
-            <label className={`btn btn-sm no-print ${uploading ? 'disabled' : ''}`}>
-              <Paperclip size={13} /> {uploading ? t('Uploading…') : t('Attach files')}
-              <input type="file" multiple className="mo-sr-file" disabled={uploading} onChange={(e) => { uploadAttachments(e.target.files); e.target.value = '' }} />
-            </label>
-          )}
-        </div>
-        {meeting.attachments.length === 0 ? (
-          <Empty icon={<Paperclip size={28} />} title={t('No attachments')} />
-        ) : (
-          <div className="mo-table-wrap">
-            <table className="list mo-table mo-files-table">
-              <thead>
-                <tr>
-                  <th>{t('File')}</th>
-                  <th className="mo-hide-sm">{t('Size')}</th>
-                  <th className="mo-hide-sm">{t('Uploaded')}</th>
-                  <th><span className="sr-only">{t('Actions')}</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {meeting.attachments.map((a) => (
-                  <tr key={a.id}>
+                {meeting.participants.map((p) => (
+                  <tr key={p.userId}>
                     <td>
-                      <a href={a.url} download={a.name} className="mo-file-link"><Paperclip size={13} aria-hidden /> {a.name}</a>
-                      {a.discussionId && discussionTitle.get(a.discussionId) && <div className="faint small">{t('On note: {title}', { title: discussionTitle.get(a.discussionId) })}</div>}
+                      <div className="adm-person">
+                        <Avatar name={p.name} id={p.userId} size={22} decorative />
+                        <div className="mo-part-cell">
+                          <div className="adm-person-name">
+                            <span>{p.name}</span>
+                            {p.userId === meeting.organizerId && <span className="badge mo-badge-xs">{t('Organizer')}</span>}
+                            {p.addedAfterMeeting && <span className="badge mo-badge-xs">Tagged after meeting</span>}
+                          </div>
+                          <div className="faint small mo-show-sm">{p.email}</div>
+                        </div>
+                      </div>
                     </td>
-                    <td className="mo-hide-sm small">{formatBytes(a.size)}</td>
-                    <td className="mo-hide-sm small">
-                      {a.uploadedBy?.name ?? '—'} · {shortDate(a.createdAt)}
-                    </td>
-                    <td className="adm-actions">
-                      {canMinutes && (
-                        <button type="button" className="icon-btn no-print" aria-label={t('Remove attachment {name}', { name: a.name })} title={t('Remove')} onClick={() => setConfirming({ kind: 'attachment', id: a.id, name: a.name })}>
-                          <Trash2 size={14} />
-                        </button>
-                      )}
+                    <td className="mo-hide-sm small faint">{p.email ?? '—'}</td>
+                    <td className="mo-hide-sm small faint">{p.role}</td>
+                    <td>
+                      <span className={attendanceBadgeClass(p.attendance)}>{attendanceLabel(p.attendance)}</span>
                     </td>
                   </tr>
                 ))}
@@ -520,40 +754,45 @@ export default function MeetingDetail() {
         )}
       </section>
 
-      {/* history */}
-      <section className="mo-section mo-history" aria-labelledby="mo-sec-history">
-        <div className="mo-section-head">
-          <h2 id="mo-sec-history"><History size={17} /> {t('Meeting history')} <span className="faint small">({meeting.events.length})</span></h2>
+      {/* 4. Meeting History (always last, collapsible) */}
+      <details className="mo-section mo-history mo-history-details" aria-labelledby="mo-sec-history">
+        <summary className="mo-history-summary" id="mo-sec-history">
+          <History size={15} aria-hidden />
+          <span>Meeting History <span className="faint small">({meeting.events.length})</span></span>
+          <span className="spacer" />
+          <ChevronDown size={15} className="mo-history-caret" aria-hidden />
+        </summary>
+        <div className="mo-history-body">
+          {meeting.events.length === 0 ? (
+            <p className="faint small">{t('No recorded activity yet.')}</p>
+          ) : (
+            <ul className="mo-history-list">
+              {meeting.events.map((ev) => (
+                <li key={ev.id}>
+                  <span className="mo-history-dot" aria-hidden />
+                  <span className="small">
+                    <strong>{eventLabel(ev.action)}</strong>
+                    {' · '}
+                    {ev.actor?.name ?? t('System')}
+                    {' · '}
+                    <span className="faint">{formatLocalDateTime(ev.createdAt)}</span>
+                    {typeof ev.data?.title === 'string' && <span className="faint"> · {ev.data.title}</span>}
+                    {typeof ev.data?.name === 'string' && <span className="faint"> · {ev.data.name}</span>}
+                    {ev.action === 'participant.attendance' && typeof ev.data?.userId === 'string' && (
+                      <span className="faint">
+                        {' · '}
+                        {participantsById.get(ev.data.userId) ?? t('Participant')}
+                        {typeof ev.data?.attendance === 'string' ? ` → ${attendanceLabel(ev.data.attendance)}` : ''}
+                      </span>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="faint small mo-history-foot">{t('Every change to this meeting is recorded with who made it and when.')}</p>
         </div>
-        {meeting.events.length === 0 ? (
-          <p className="faint small">{t('No recorded activity yet.')}</p>
-        ) : (
-          <ul className="mo-history-list">
-            {meeting.events.map((ev) => (
-              <li key={ev.id}>
-                <span className="mo-history-dot" aria-hidden />
-                <span className="small">
-                  <strong>{eventLabel(ev.action)}</strong>
-                  {' · '}
-                  {ev.actor?.name ?? t('System')}
-                  {' · '}
-                  <span className="faint">{formatLocalDateTime(ev.createdAt)}</span>
-                  {typeof ev.data?.title === 'string' && <span className="faint"> · {ev.data.title}</span>}
-                  {typeof ev.data?.name === 'string' && <span className="faint"> · {ev.data.name}</span>}
-                  {ev.action === 'participant.attendance' && typeof ev.data?.userId === 'string' && (
-                    <span className="faint">
-                      {' · '}
-                      {participantsById.get(ev.data.userId) ?? t('Participant')}
-                      {typeof ev.data?.attendance === 'string' ? ` → ${attendanceLabel(ev.data.attendance)}` : ''}
-                    </span>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="faint small mo-history-foot">{t('Every change to this meeting is recorded with who made it and when.')}</p>
-      </section>
+      </details>
 
       {/* modals */}
       {editing && (
@@ -570,7 +809,7 @@ export default function MeetingDetail() {
         <Confirm
           title={confirmTitle}
           body={confirmBody}
-          confirmLabel={confirming.kind === 'meeting' ? t('Delete meeting') : confirming.kind === 'attachment' ? t('Remove attachment') : t('Delete')}
+          confirmLabel={confirming.kind === 'meeting' ? t('Delete meeting') : t('Remove attachment')}
           danger
           onClose={() => setConfirming(null)}
           onConfirm={confirmAction}
@@ -597,7 +836,6 @@ function MomSection({
   const people = usePeople()
   const canSaveMom = !!meeting.permissions.canSaveMom
   const canTagMembers = !!meeting.permissions.canTagMembers
-  const canContribute = !!meeting.permissions.canContribute
   const canAttach = meeting.permissions.canManageMinutes
 
   interface DraftRow {
@@ -624,13 +862,6 @@ function MomSection({
   const [recordingUrl, setRecordingUrl] = useState(meeting.recordingUrl ?? '')
   const [saving, setSaving] = useState(false)
   const [saveErr, setSaveErr] = useState('')
-  const [tagUserIds, setTagUserIds] = useState<string[]>([])
-  const [tagPointId, setTagPointId] = useState('')
-  const [tagging, setTagging] = useState(false)
-  const [contribText, setContribText] = useState('')
-  const [contribPointId, setContribPointId] = useState('')
-  const [contribBusy, setContribBusy] = useState(false)
-  const [editingContrib, setEditingContrib] = useState<{ id: string; content: string } | null>(null)
 
   useEffect(() => {
     setRows(buildDrafts(meeting))
@@ -650,6 +881,8 @@ function MomSection({
           : r,
       ),
     )
+  const clearPointMembers = (key: string) =>
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, memberIds: [] } : r)))
 
   const saveMom = async (e?: FormEvent) => {
     e?.preventDefault()
@@ -678,79 +911,18 @@ function MomSection({
     }
   }
 
-  const tagMembers = async () => {
-    if (tagUserIds.length === 0) return
-    setTagging(true)
-    try {
-      await api.post(`/meetings/${meeting.id}/mom/members`, {
-        userIds: tagUserIds,
-        discussionId: tagPointId || null,
-      })
-      setTagUserIds([])
-      setTagPointId('')
-      toast('Member(s) tagged and notified')
-      onRefresh()
-    } catch (err) {
-      toast((err as Error).message)
-    } finally {
-      setTagging(false)
-    }
-  }
-
-  const addContribution = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!contribText.trim()) return
-    setContribBusy(true)
-    try {
-      await api.post(`/meetings/${meeting.id}/contributions`, {
-        content: contribText.trim(),
-        discussionId: contribPointId || null,
-      })
-      setContribText('')
-      setContribPointId('')
-      toast('Contribution added')
-      onRefresh()
-    } catch (err) {
-      toast((err as Error).message)
-    } finally {
-      setContribBusy(false)
-    }
-  }
-
-  const saveEditedContribution = async () => {
-    if (!editingContrib || !editingContrib.content.trim()) return
-    try {
-      await api.patch(`/meetings/${meeting.id}/contributions/${editingContrib.id}`, { content: editingContrib.content.trim() })
-      setEditingContrib(null)
-      toast('Contribution updated')
-      onRefresh()
-    } catch (err) {
-      toast((err as Error).message)
-    }
-  }
-
-  const deleteContribution = async (cid: string) => {
-    try {
-      await api.del(`/meetings/${meeting.id}/contributions/${cid}`)
-      toast('Contribution removed')
-      onRefresh()
-    } catch (err) {
-      toast((err as Error).message)
-    }
-  }
-
-  const contributions = meeting.contributions ?? []
-  const pointNumber = new Map<string, number>()
-  meeting.discussions.forEach((d, idx) => pointNumber.set(d.id, idx + 1))
-
   return (
-    <section className="mo-section" aria-labelledby="mo-sec-mom">
+    <section className="mo-section mom-section" aria-labelledby="mo-sec-mom">
       <div className="mo-section-head">
-        <h2 id="mo-sec-mom"><NotebookPen size={17} /> Minutes of Meeting (MoM)</h2>
+        <h2 id="mo-sec-mom"><NotebookPen size={16} /> Minutes of Meeting (MoM)</h2>
         {meeting.momSavedAt && (
           <span className="badge badge-success">
             Saved {formatLocalDateTime(meeting.momSavedAt)}{meeting.momSavedBy ? ` · ${meeting.momSavedBy.name}` : ''}
           </span>
+        )}
+        <span className="spacer" />
+        {canTagMembers && (
+          <TagMembersPopover meeting={meeting} people={allPeople} onTagged={onRefresh} />
         )}
       </div>
 
@@ -781,86 +953,101 @@ function MomSection({
                       />
                     </td>
                     <td className="mom-col-members">
-                      <div className="mom-member-list">
-                        {allPeople.map((p) => {
-                          const on = row.memberIds.includes(p.id)
-                          return (
-                            <label key={p.id} className={`mom-member-chip ${on ? 'on' : ''}`}>
-                              <input type="checkbox" checked={on} onChange={() => togglePointMember(row.key, p.id)} />
-                              <span>{p.name}</span>
-                            </label>
-                          )
-                        })}
-                      </div>
+                      <InvolvedMembersSelect
+                        people={allPeople}
+                        selectedIds={row.memberIds}
+                        onToggle={(uid) => togglePointMember(row.key, uid)}
+                        onClear={() => clearPointMembers(row.key)}
+                        pointIndex={idx}
+                      />
                     </td>
                     <td className="mom-col-act no-print">
                       <button
                         type="button"
-                        className="icon-btn"
+                        className="icon-btn icon-btn-xs"
                         title="Remove point"
                         aria-label={`Remove point ${idx + 1}`}
                         onClick={() => removePoint(row.key)}
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={13} />
                       </button>
                     </td>
                   </tr>
                 ))
               ) : meeting.discussions.length === 0 ? (
                 <tr>
-                  <td colSpan={3} className="faint small" style={{ textAlign: 'center', padding: 18 }}>
+                  <td colSpan={3} className="faint small mom-empty-cell">
                     No MoM discussion points saved yet.
                   </td>
                 </tr>
               ) : (
-                meeting.discussions.map((d, idx) => (
-                  <tr key={d.id}>
-                    <td className="mom-col-num">{idx + 1}</td>
-                    <td className="mo-pre small">{d.details || d.title}</td>
-                    <td className="mom-col-members small">
-                      {(d.members ?? []).length > 0
-                        ? (d.members ?? []).map((m) => m.name).join(', ')
-                        : d.responsible?.name ?? '—'}
-                    </td>
-                  </tr>
-                ))
+                meeting.discussions.map((d, idx) => {
+                  const members = (d.members ?? []).length > 0
+                    ? (d.members ?? []).map((m) => m.name)
+                    : d.responsible?.name ? [d.responsible.name] : []
+                  return (
+                    <tr key={d.id}>
+                      <td className="mom-col-num">{idx + 1}</td>
+                      <td className="mo-pre small">{d.details || d.title}</td>
+                      <td className="mom-col-members small">
+                        {members.length > 0 ? (
+                          <span className="mom-ms-chips">
+                            {members.map((name) => (
+                              <span key={name} className="mom-ms-chip">{name}</span>
+                            ))}
+                          </span>
+                        ) : (
+                          <span className="faint">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
         </div>
 
         {canSaveMom && (
-          <div className="mom-actions-bar no-print">
+          <div className="mom-table-foot no-print">
             <button type="button" className="btn btn-sm" onClick={addPoint}>
-              <Plus size={14} /> Add Point
+              <Plus size={13} /> Add Point
             </button>
           </div>
         )}
 
-        <div className="field" style={{ margin: 0 }}>
-          <label htmlFor="mom-notes">Notes (if any)</label>
-          {canSaveMom ? (
-            <textarea
-              id="mom-notes"
-              className="input"
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional additional meeting notes…"
-            />
-          ) : (
-            <div className="mom-subcard small mo-pre">{meeting.momNotes || '—'}</div>
-          )}
-        </div>
+        <details className="mom-notes-details" open={Boolean(meeting.momNotes?.trim())}>
+          <summary className="mom-notes-summary">
+            <span>Notes (if any)</span>
+            {notes.trim() && <span className="faint small">· {notes.trim().slice(0, 60)}{notes.trim().length > 60 ? '…' : ''}</span>}
+          </summary>
+          <div className="mom-notes-body">
+            {canSaveMom ? (
+              <textarea
+                id="mom-notes"
+                className="input mom-notes-input"
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Optional additional meeting notes…"
+                aria-label="Notes (if any)"
+              />
+            ) : (
+              <p className="mo-pre small mom-notes-readonly">{meeting.momNotes || '—'}</p>
+            )}
+          </div>
+        </details>
 
-        <div className="mom-attach-grid">
-          <div className="mom-subcard">
-            <strong className="small">Video Recording Link</strong>
+        <div className="mom-media-row">
+          <div className="mom-subcard mom-subcard-compact">
+            <label htmlFor="mom-recording" className="mom-subcard-label">
+              <Video size={13} aria-hidden /> Video Recording Link
+            </label>
             {canSaveMom ? (
               <input
                 id="mom-recording"
                 type="url"
-                className="input"
+                className="input input-sm"
                 value={recordingUrl}
                 onChange={(e) => setRecordingUrl(e.target.value)}
                 placeholder="https://..."
@@ -868,7 +1055,7 @@ function MomSection({
               />
             ) : null}
             {meeting.recordingUrl ? (
-              <a href={meeting.recordingUrl} target="_blank" rel="noopener noreferrer" className="small" style={{ overflowWrap: 'anywhere' }}>
+              <a href={meeting.recordingUrl} target="_blank" rel="noopener noreferrer" className="small mom-recording-link">
                 {meeting.recordingUrl}
               </a>
             ) : (
@@ -876,13 +1063,15 @@ function MomSection({
             )}
           </div>
 
-          <div className="mom-subcard">
-            <div className="row">
-              <strong className="small">File Attachments ({meeting.attachments.length})</strong>
+          <div className="mom-subcard mom-subcard-compact">
+            <div className="mom-subcard-head">
+              <span className="mom-subcard-label">
+                <Paperclip size={13} aria-hidden /> File Attachments ({meeting.attachments.length})
+              </span>
               <span className="spacer" />
               {canAttach && (
                 <label className={`btn btn-sm no-print ${uploading ? 'disabled' : ''}`}>
-                  <Paperclip size={13} /> {uploading ? t('Uploading…') : 'Upload file'}
+                  <Paperclip size={12} /> {uploading ? t('Uploading…') : 'Upload file'}
                   <input type="file" multiple className="mo-sr-file" disabled={uploading} onChange={(e) => { onUpload(e.target.files); e.target.value = '' }} />
                 </label>
               )}
@@ -890,15 +1079,15 @@ function MomSection({
             {meeting.attachments.length === 0 ? (
               <span className="faint small">No files uploaded yet.</span>
             ) : (
-              <div className="mo-note-attachments" style={{ marginTop: 0 }}>
+              <div className="mo-note-attachments mom-files-list">
                 {meeting.attachments.map((a) => (
                   <span key={a.id} className="mo-att-chip">
-                    <Paperclip size={12} aria-hidden />
+                    <Paperclip size={11} aria-hidden />
                     <a href={a.url} download={a.name}>{a.name}</a>
                     <span className="faint small">{formatBytes(a.size)}</span>
                     {canAttach && (
                       <button type="button" className="icon-btn icon-btn-xs no-print" aria-label={`Remove ${a.name}`} onClick={() => onRemoveAttachment(a.id, a.name)}>
-                        <X size={12} />
+                        <X size={11} />
                       </button>
                     )}
                   </span>
@@ -912,124 +1101,12 @@ function MomSection({
           <div className="mom-actions-bar no-print">
             {saveErr && <span className="error-text small" role="alert">{saveErr}</span>}
             <span className="spacer" />
-            <button type="submit" className="btn btn-primary" disabled={saving}>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
               {saving ? 'Saving MoM…' : 'Save MoM'}
             </button>
           </div>
         )}
       </form>
-
-      {/* Add Members After the Meeting */}
-      {canTagMembers && (
-        <div className="mom-tag-row no-print">
-          <div className="field" style={{ margin: 0, flex: '2 1 260px' }}>
-            <span className="field-label">Add members after the meeting</span>
-            <div className="mom-member-list">
-              {allPeople.map((p) => {
-                const on = tagUserIds.includes(p.id)
-                return (
-                  <label key={p.id} className={`mom-member-chip ${on ? 'on' : ''}`}>
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      onChange={() => setTagUserIds((ids) => (ids.includes(p.id) ? ids.filter((x) => x !== p.id) : [...ids, p.id]))}
-                    />
-                    <span>{p.name}</span>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-          <div className="field" style={{ margin: 0, minWidth: 180 }}>
-            <label htmlFor="mom-tag-point">Associate with MoM point</label>
-            <select id="mom-tag-point" className="select" value={tagPointId} onChange={(e) => setTagPointId(e.target.value)}>
-              <option value="">General MoM</option>
-              {meeting.discussions.map((d, idx) => (
-                <option key={d.id} value={d.id}>#{idx + 1} · {(d.details || d.title).slice(0, 40)}</option>
-              ))}
-            </select>
-          </div>
-          <button type="button" className="btn" disabled={tagging || tagUserIds.length === 0} onClick={tagMembers}>
-            {tagging ? 'Tagging…' : 'Tag member(s)'}
-          </button>
-        </div>
-      )}
-
-      {/* Post-Meeting Contributions by Involved Members */}
-      <div style={{ marginTop: 18 }}>
-        <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>Post-Meeting Contributions ({contributions.length})</h3>
-        {contributions.length === 0 ? (
-          <p className="faint small" style={{ margin: 0 }}>No member contributions yet.</p>
-        ) : (
-          <div className="mom-contrib-list">
-            {contributions.map((c) => {
-              const ptNum = c.discussionId ? pointNumber.get(c.discussionId) : undefined
-              const isEditing = editingContrib?.id === c.id
-              return (
-                <article key={c.id} className="mom-contrib-card">
-                  <div className="mom-contrib-head">
-                    <Avatar name={c.author.name} id={c.author.id} size={22} />
-                    <strong className="small">{c.author.name}</strong>
-                    {c.author.department && <span className="faint small">{c.author.department}</span>}
-                    {ptNum && <span className="badge">MoM #{ptNum}</span>}
-                    <span className="faint small">{formatLocalDateTime(c.createdAt)}</span>
-                    {c.canEdit && (
-                      <span className="mo-row-actions no-print">
-                        <button type="button" className="icon-btn" title="Edit contribution" aria-label="Edit contribution" onClick={() => setEditingContrib({ id: c.id, content: c.content })}>
-                          <Pencil size={13} />
-                        </button>
-                        <button type="button" className="icon-btn" title="Delete contribution" aria-label="Delete contribution" onClick={() => deleteContribution(c.id)}>
-                          <Trash2 size={13} />
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                  {isEditing ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <textarea className="input" rows={2} value={editingContrib.content} onChange={(e) => setEditingContrib({ ...editingContrib, content: e.target.value })} />
-                      <div className="row" style={{ gap: 6 }}>
-                        <button type="button" className="btn btn-sm btn-primary" onClick={saveEditedContribution}>Save</button>
-                        <button type="button" className="btn btn-sm" onClick={() => setEditingContrib(null)}>Cancel</button>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="mo-pre small" style={{ margin: 0 }}>{c.content}</p>
-                  )}
-                </article>
-              )
-            })}
-          </div>
-        )}
-
-        {canContribute && (
-          <form className="mom-contrib-form no-print" onSubmit={addContribution}>
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-              <label htmlFor="mom-contrib-point" className="small" style={{ fontWeight: 600 }}>Add your contribution / update</label>
-              <select id="mom-contrib-point" className="select select-sm" style={{ width: 'auto' }} value={contribPointId} onChange={(e) => setContribPointId(e.target.value)}>
-                <option value="">General MoM</option>
-                {meeting.discussions.map((d, idx) => (
-                  <option key={d.id} value={d.id}>MoM #{idx + 1}</option>
-                ))}
-              </select>
-            </div>
-            <textarea
-              className="input"
-              rows={2}
-              value={contribText}
-              onChange={(e) => setContribText(e.target.value)}
-              placeholder="Add an update, clarification, or additional point…"
-              required
-            />
-            <div className="row">
-              <span className="faint small">Original organizer MoM content remains intact.</span>
-              <span className="spacer" />
-              <button type="submit" className="btn btn-sm btn-primary" disabled={contribBusy || !contribText.trim()}>
-                {contribBusy ? 'Posting…' : 'Add Contribution'}
-              </button>
-            </div>
-          </form>
-        )}
-      </div>
     </section>
   )
 }
