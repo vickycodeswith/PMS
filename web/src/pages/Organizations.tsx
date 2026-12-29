@@ -17,6 +17,7 @@ export interface Organization {
   number?: string | null
   contact?: string | null
   archived?: boolean
+  logo?: string | null
 }
 
 interface OrganizationDetail {
@@ -30,6 +31,7 @@ interface OrganizationDetail {
   number?: string | null
   contact?: string | null
   archived?: boolean
+  logo?: string | null
   projects?: { key: string; name: string }[]
 }
 
@@ -119,9 +121,49 @@ function OrganizationPage({ id }: { id: string }) {
   const [email, setEmail] = useState('')
   const [memberName, setMemberName] = useState('')
   const [deleting, setDeleting] = useState(false)
+  const [logoBusy, setLogoBusy] = useState(false)
+  const [logoErr, setLogoErr] = useState('')
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['organization', id] })
     qc.invalidateQueries({ queryKey: ['organizations'] })
+  }
+  const uploadLogo = async (f: File | undefined) => {
+    if (!f) return
+    setLogoErr('')
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
+      return setLogoErr('Choose a PNG, JPEG, GIF or WebP image.')
+    }
+    if (f.size > 512 * 1024) {
+      return setLogoErr('The logo is 512 KB at most.')
+    }
+    setLogoBusy(true)
+    try {
+      const r = await fetch(`/api/organizations/${id}/logo`, {
+        method: 'PUT',
+        headers: { 'x-taskcraft': '1', 'content-type': f.type },
+        body: f,
+      })
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.message ?? r.statusText)
+      refresh()
+      toast('Organization logo saved')
+    } catch (e) {
+      setLogoErr((e as Error).message)
+    } finally {
+      setLogoBusy(false)
+    }
+  }
+  const removeLogo = async () => {
+    setLogoErr('')
+    setLogoBusy(true)
+    try {
+      await api.del(`/organizations/${id}/logo`)
+      refresh()
+      toast('Organization logo removed')
+    } catch (e) {
+      setLogoErr((e as Error).message)
+    } finally {
+      setLogoBusy(false)
+    }
   }
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -139,9 +181,37 @@ function OrganizationPage({ id }: { id: string }) {
     <div className="page">
       <div className="crumbs"><Link to="/organizations">{t('Organizations')}</Link></div>
       <div className="page-head">
-        <h1><Building2 size={20} /> {o.name}</h1>
+        <h1>
+          <span className="org-logo-preview" style={{ width: 32, height: 32, verticalAlign: 'middle' }}>
+            {o.logo ? <img src={o.logo} alt="" className="org-logo-img" /> : <Building2 size={18} aria-hidden />}
+          </span>{' '}
+          {o.name}
+        </h1>
         <span className="spacer" />
         {isAdmin && <button className="btn btn-sm btn-danger" onClick={() => setDeleting(true)}><Trash size={14} /> {t('Delete')}</button>}
+      </div>
+      <div className="org-logo-card">
+        <div className="org-logo-preview">
+          {o.logo ? <img src={o.logo} alt={`${o.name} logo`} className="org-logo-img" /> : <Building2 size={18} aria-hidden />}
+        </div>
+        <div style={{ flex: 1, minWidth: 180 }}>
+          <div style={{ fontWeight: 600, fontSize: 13.5 }}>Organization logo</div>
+          <div className="faint small">Shown next to this organization’s name in the top navigation. Does not replace PMS branding. PNG, JPEG, GIF or WebP, max 512 KB.</div>
+        </div>
+        {isAdmin && (
+          <>
+            <label className={`btn btn-sm ${logoBusy ? 'disabled' : ''}`}>
+              <Upload size={14} /> {o.logo ? 'Replace logo' : 'Upload logo'}
+              <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" disabled={logoBusy} onChange={(e) => { void uploadLogo(e.target.files?.[0]); e.target.value = '' }} />
+            </label>
+            {o.logo && (
+              <button type="button" className="btn btn-sm btn-ghost" disabled={logoBusy} onClick={removeLogo}>
+                <Trash size={14} /> Remove logo
+              </button>
+            )}
+          </>
+        )}
+        {logoErr && <span className="error-text small" role="alert">{logoErr}</span>}
       </div>
       <div className="row-wrap" style={{ gap: 16, alignItems: 'flex-start' }}>
         <div className="field" style={{ minWidth: 220 }}>

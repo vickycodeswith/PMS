@@ -1190,7 +1190,7 @@ op("get", "/me/sign-in", "getMySignInMethods", "Sign-in", "How you sign in",
 # --- People & teams
 schemas["Organization"] = obj(
     {"id": uuid, "name": txt, "domains": d(arr(txt), "requesters from these mail domains join by themselves"), "slaPercent": d(num, "service-level goals as a share of the project's (50: twice as fast)"),
-     "memberCount": num, "openRequests": num, "number": ntxt("customer number"), "contact": ntxt(), "archived": d(boolean, "kept in reports, not offered for new work")},
+     "memberCount": num, "openRequests": num, "number": ntxt("customer number"), "contact": ntxt(), "archived": d(boolean, "kept in reports, not offered for new work"), "logo": ntxt("URL of this organization's logo, if uploaded")},
     ["id", "name", "domains", "slaPercent"],
     "A requester organization: a customer whose people write to the service desk.",
 )
@@ -1202,10 +1202,15 @@ op("post", "/organizations", "createOrganization", "Templates & service levels",
 op("get", "/organizations/{id}", "getOrganization", "Templates & service levels", "An organization with its members and requests",
    desc="The requests the caller may see (latest 50, open ones first).",
    res=ok(obj({"id": uuid, "name": txt, "domains": arr(txt), "notes": ntxt(), "slaPercent": num, "members": arr(obj({"email": email, "name": ntxt()}, ["email"])),
-               "number": ntxt(), "contact": ntxt(), "archived": boolean, "projects": arr(obj({"key": txt, "name": txt}, ["key", "name"]), "the projects that belong to it"),
+               "number": ntxt(), "contact": ntxt(), "archived": boolean, "logo": ntxt("URL of this organization's logo, if uploaded"), "projects": arr(obj({"key": txt, "name": txt}, ["key", "name"]), "the projects that belong to it"),
                "requests": arr(S("IssueSummary"))}, ["id", "name", "members", "requests"])))
 op("patch", "/organizations/{id}", "updateOrganization", "Templates & service levels", "Change an organization", req=body(obj({"name": txt, "domains": arr(txt), "notes": ntxt(), "slaPercent": num, "number": ntxt(), "contact": ntxt(), "archived": boolean})), res=NO, err="404 409")
 op("delete", "/organizations/{id}", "deleteOrganization", "Templates & service levels", "Delete an organization (workspace admins)", desc="Its requests keep their requesters.", res=NO, err="404")
+op("get", "/organizations/{id}/logo", "getOrganizationLogo", "Templates & service levels", "An organization's logo",
+   desc="Returns the PNG, JPEG, GIF or WebP logo uploaded for this organization (not for guests).", res={"200": {"description": "Image bytes"}}, err="404")
+op("put", "/organizations/{id}/logo", "putOrganizationLogo", "Templates & service levels", "Upload or replace an organization's logo (workspace admins)",
+   desc="Raw PNG, JPEG, GIF or WebP image body, up to 512 KB.", res=NO, err="400 403 404")
+op("delete", "/organizations/{id}/logo", "deleteOrganizationLogo", "Templates & service levels", "Remove an organization's logo (workspace admins)", res=NO, err="403 404")
 op("post", "/organizations/{id}/members", "addOrganizationMember", "Templates & service levels", "Add a member (an e-mail address)",
    desc="Their requests without an organization join it.", req=body(obj({"email": email, "name": txt}, ["email"])), res=NO, err="404")
 op("delete", "/organizations/{id}/members/{email}", "removeOrganizationMember", "Templates & service levels", "Remove a member", pp={"email": (email, "the member's address")}, res=NO, err="404")

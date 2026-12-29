@@ -176,4 +176,36 @@ async fn time_for_customers_with_rates_and_closed_periods() {
     // an archived customer stays in reports; a deleted one leaves its time without a customer
     assert_eq!(send(&admin, Method::PATCH, app.url(&format!("/organizations/{globex}")), json!({"archived": true})).await.0, 204);
     assert_eq!(row(&report(&admin, &app, &[("group", "customer")]).await, "Globex")["minutes"], 90);
+
+    // per-organization logo: admin-only upload, format/size validated, strictly isolated per org
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRorglogo".to_vec();
+    let put_logo = |client: &reqwest::Client, org_id: &str, body: Vec<u8>| client.put(app.url(&format!("/organizations/{org_id}/logo"))).body(body).send();
+    assert_eq!(put_logo(&mia, &acme, png.clone()).await.unwrap().status(), 403, "member cannot upload org logo");
+    assert_eq!(put_logo(&admin, &acme, b"<svg onload=1>".to_vec()).await.unwrap().status(), 400, "svg rejected");
+    assert_eq!(put_logo(&admin, &acme, vec![0u8; 512 * 1024 + 1]).await.unwrap().status(), 400, "over 512 KB rejected");
+    assert_eq!(put_logo(&admin, &acme, png.clone()).await.unwrap().status(), 204);
+    let acme_detail = get(&mia, app.url(&format!("/organizations/{acme}"))).await;
+    let logo_url = acme_detail["logo"].as_str().unwrap().to_string();
+    assert!(logo_url.starts_with(&format!("/api/organizations/{acme}/logo?v=")), "{logo_url}");
+    let fetched = mia.get(format!("{}{logo_url}", app.base)).send().await.unwrap();
+    assert_eq!(fetched.status(), 200);
+    assert_eq!(fetched.headers()["content-type"], "image/png");
+    assert_eq!(fetched.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(fetched.bytes().await.unwrap().to_vec(), png);
+    // Globex must remain unaffected
+    let globex_detail = get(&mia, app.url(&format!("/organizations/{globex}"))).await;
+    assert_eq!(globex_detail["logo"], serde_json::Value::Null);
+    assert_eq!(mia.get(app.url(&format!("/organizations/{globex}/logo"))).send().await.unwrap().status(), 404);
+    // Member cannot delete org logo; admin can
+    assert_eq!(send(&mia, Method::DELETE, app.url(&format!("/organizations/{acme}/logo")), serde_json::Value::Null).await.0, 403);
+    assert_eq!(send(&admin, Method::DELETE, app.url(&format!("/organizations/{acme}/logo")), serde_json::Value::Null).await.0, 204);
+    assert_eq!(get(&mia, app.url(&format!("/organizations/{acme}"))).await["logo"], serde_json::Value::Null);
+
+    // per-user sidebar appearance preferences: validated and isolated between users
+    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": {"bg": "javascript:alert(1)"}})).await.0, 400);
+    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": {"bg": "#0B2E33", "activeText": "#C9F1E8"}})).await.0, 204);
+    assert_eq!(get(&mia, app.url("/me")).await["preferences"]["sidebarAppearance"], json!({"bg": "#0b2e33", "activeText": "#c9f1e8"}));
+    assert!(get(&admin, app.url("/me")).await["preferences"].get("sidebarAppearance").is_none());
+    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": null})).await.0, 204);
+    assert!(get(&mia, app.url("/me")).await["preferences"].get("sidebarAppearance").is_none());
 }

@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BackupImportTab } from './BackupImport'
 import {
-  Archive, ArchiveRestore, CalendarOff, Check, Link2, RotateCcw, ChevronDown, CircleDot, Clock, Download, Ellipsis, FolderKanban, HardDrive, LayoutDashboard, Link, Mail, MessageSquare, Paperclip, Pencil, Plus, ScrollText, Search, Send, Shield, ShieldOff, Trash,
+  Archive, ArchiveRestore, Building2, CalendarOff, Check, Link2, RotateCcw, ChevronDown, CircleDot, Clock, Download, Ellipsis, FolderKanban, HardDrive, LayoutDashboard, Link, Mail, MessageSquare, Paperclip, Pencil, Plus, ScrollText, Search, Send, Shield, ShieldOff, Trash,
   UserCheck, UserPlus, UserX, Users, Webhook, Upload, ImageOff, IdCard, Ban,
 } from 'lucide-react'
 import { Bot, KeyRound, Puzzle } from 'lucide-react'
@@ -15,7 +15,7 @@ import ProvisioningTab from './Provisioning'
 import { api, ago, dateTime, shortDate, type Employee, type Feature, type HrmImportResult, type HrmStatus, type InvitationContent, type LinkType, type Me, type TimeCategory } from '../api'
 import { linkTypeLabel, useLinkTypes } from '../components/IssueView'
 import { AdminTimeOff } from '../components/TimeOff'
-import { Avatar, Confirm, Empty, ErrorBox, Loading, Logo, Modal, PopButton, Tabs, useMe, usePeople, useProjects, useToast } from '../ui'
+import { Avatar, Confirm, Empty, ErrorBox, Loading, Modal, PopButton, Tabs, useMe, usePeople, useProjects, useToast } from '../ui'
 import { PROJECT_COLORS } from '../icons'
 import { CopyField, Switch, nowIn, timeZones } from './Settings'
 import { DeleteTeam, TeamDialog, TeamMembers, useTeams, type Team } from './People'
@@ -380,7 +380,7 @@ function WorkspaceForm({ me }: { me: Me }) {
   )
 }
 
-/** The logo in the top bar instead of TaskCraft's mark. */
+/** The organization's logo shown next to the organization name in the top bar (separate from PMS branding). */
 function LogoCard({ me }: { me: Me }) {
   const qc = useQueryClient()
   const toast = useToast()
@@ -417,16 +417,18 @@ function LogoCard({ me }: { me: Me }) {
   return (
     <div className="adm-card">
       <div className="adm-card-head">
-        <h2>{t('Logo')}</h2>
-        <p className="small muted">{t('Shown in the top bar next to the workspace’s name. A PNG, JPEG, GIF or WebP image up to 512 KB, best square.')}</p>
+        <h2>Organization logo</h2>
+        <p className="small muted">Shown next to your organization’s name in the top navigation. Does not replace the PMS application logo. PNG, JPEG, GIF or WebP, up to 512 KB.</p>
       </div>
       <div className="adm-card-body adm-logo">
-        {logo ? <img src={logo} alt={t('The workspace’s logo')} className="adm-logo-img" /> : <Logo name={me.workspace?.name} />}
+        <div className="org-logo-preview">
+          {logo ? <img src={logo} alt={me.workspace?.name ?? 'Organization logo'} className="org-logo-img" /> : <Building2 size={18} aria-hidden />}
+        </div>
         <label className="btn">
           <Upload size={14} /> {logo ? t('Choose another image') : t('Choose an image')}
           <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" className="sr-only" disabled={busy} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = '' }} />
         </label>
-        {logo && <button className="btn btn-ghost" disabled={busy} onClick={remove}><Trash size={14} /> {t('Use TaskCraft’s mark')}</button>}
+        {logo && <button className="btn btn-ghost" disabled={busy} onClick={remove}><Trash size={14} /> Remove logo</button>}
         {err && <span className="error-text" role="alert">{err}</span>}
       </div>
     </div>

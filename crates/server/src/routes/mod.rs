@@ -157,6 +157,7 @@ pub fn api() -> Router<AppState> {
         .route("/organizations", get(crate::organizations::list).post(crate::organizations::create))
         .route("/organizations/import", post(crate::organizations::import))
         .route("/organizations/{id}", get(crate::organizations::get).patch(crate::organizations::update).delete(crate::organizations::delete))
+        .route("/organizations/{id}/logo", get(crate::organizations::logo).put(crate::organizations::put_logo).delete(crate::organizations::delete_logo))
         .route("/organizations/{id}/members", post(crate::organizations::add_member))
         .route("/organizations/{id}/members/{email}", delete(crate::organizations::remove_member))
         .route("/issues/{key}/organization", put(crate::organizations::set_for_issue))
