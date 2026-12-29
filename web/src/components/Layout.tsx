@@ -5,18 +5,17 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchPar
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Search, House, FolderKanban, Plus, Moon, Sun, Shield, Menu, LogOut, UserCog, Bell, ListFilter, Timer, Users, Kanban, ListTodo, Table, ChartGantt, Calendar, ChartColumn,
-  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen, ChevronDown, Check,
+  Package, BookOpen, Settings, Star, X, ExternalLink, LayoutDashboard, Briefcase, Megaphone, TriangleAlert, Building2, NotebookPen,
 } from 'lucide-react'
 import { Boxes, FlaskConical } from 'lucide-react'
 import { api, ago, type Announcement, type Notification, type SavedView } from '../api'
-import { ActiveOrgProvider, Avatar, BotAvatar, Logo, Popover, useActiveOrg, useCustomers, useFeature, useMe, useProject, useProjects, useHotkeys, useToast } from '../ui'
+import { ActiveOrgProvider, Avatar, BotAvatar, Logo, Popover, useFeature, useMe, useProject, useProjects, useHotkeys } from '../ui'
 import { ProjectIcon } from '../icons'
 import CreateIssue, { type CreateDefaults } from './CreateIssue'
 import CommandPalette from './CommandPalette'
 import IssueView from './IssueView'
 import SidebarResizeHandle from './SidebarResizeHandle'
 import { TimerChip } from './Timer'
-import { applySidebarAppearance } from '../sidebarAppearance'
 
 const CreateCtx = createContext<(d?: CreateDefaults) => void>(() => {})
 /** Opens the "create issue" dialog with defaults (project, status, sprint, …). */
@@ -36,16 +35,73 @@ export function useOpenIssue() {
   )
 }
 
-export function toggleTheme() {
-  const cur = document.documentElement.dataset.theme
-  const isDark = cur !== 'light' && cur !== 'contrast'
-  const next = isDark ? 'light' : 'dark'
-  document.documentElement.dataset.theme = next
+export type ThemeChoice = 'light' | 'dark' | 'system'
+
+const THEME_EVENT = 'pms-theme-change'
+
+export function resolvedTheme(choice: ThemeChoice): 'light' | 'dark' {
+  if (choice === 'system') {
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  return choice
+}
+
+export function readThemeChoice(): ThemeChoice {
   try {
-    localStorage.setItem('tc-theme', next)
+    const saved = localStorage.getItem('tc-theme')
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved
   } catch {
     /* ignore */
   }
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+}
+
+export function applyThemeChoice(choice: ThemeChoice) {
+  document.documentElement.dataset.theme = resolvedTheme(choice)
+  try {
+    localStorage.setItem('tc-theme', choice)
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent<ThemeChoice>(THEME_EVENT, { detail: choice }))
+}
+
+export function toggleTheme() {
+  const next: ThemeChoice = resolvedTheme(readThemeChoice()) === 'dark' ? 'light' : 'dark'
+  applyThemeChoice(next)
+}
+
+export function useThemeChoice(): [ThemeChoice, 'light' | 'dark'] {
+  const [choice, setChoice] = useState<ThemeChoice>(readThemeChoice)
+  const [effective, setEffective] = useState<'light' | 'dark'>(() => resolvedTheme(readThemeChoice()))
+
+  useEffect(() => {
+    const sync = (next?: ThemeChoice) => {
+      const c = next ?? readThemeChoice()
+      const eff = resolvedTheme(c)
+      document.documentElement.dataset.theme = eff
+      setChoice(c)
+      setEffective(eff)
+    }
+    const onCustom = (e: Event) => sync((e as CustomEvent<ThemeChoice>).detail)
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'tc-theme' || e.key === null) sync()
+    }
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const onMedia = () => {
+      if (readThemeChoice() === 'system') sync('system')
+    }
+    window.addEventListener(THEME_EVENT, onCustom)
+    window.addEventListener('storage', onStorage)
+    mq?.addEventListener('change', onMedia)
+    return () => {
+      window.removeEventListener(THEME_EVENT, onCustom)
+      window.removeEventListener('storage', onStorage)
+      mq?.removeEventListener('change', onMedia)
+    }
+  }, [])
+
+  return [choice, effective]
 }
 
 export default function Layout() {
@@ -83,15 +139,9 @@ export default function Layout() {
     },
     [project.data?.key],
   )
-  const sidebarPrefKey = JSON.stringify(me.data?.preferences?.sidebarAppearance ?? null)
-  useEffect(() => {
-    applySidebarAppearance(me.data?.preferences?.sidebarAppearance)
-  }, [sidebarPrefKey]) // eslint-disable-line react-hooks/exhaustive-deps
-
   const startCreate = useCallback((d?: CreateDefaults) => setCreate({ projectKey: project.data?.key, ...d }), [project.data?.key])
   const logout = async () => {
     await api.post('/auth/logout')
-    applySidebarAppearance(null)
     qc.clear()
     location.href = '/login'
   }
@@ -104,22 +154,9 @@ export default function Layout() {
   const p = project.data
   const pk = p?.key ?? projectKey?.toUpperCase()
 
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    const cur = document.documentElement.dataset.theme
-    return cur === 'light' || cur === 'contrast' ? 'light' : 'dark'
-  })
-  useEffect(() => {
-    const obs = new MutationObserver(() => {
-      const cur = document.documentElement.dataset.theme
-      setTheme(cur === 'light' || cur === 'contrast' ? 'light' : 'dark')
-    })
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => obs.disconnect()
-  }, [])
+  const [, theme] = useThemeChoice()
   const onToggleTheme = () => {
     toggleTheme()
-    const cur = document.documentElement.dataset.theme
-    setTheme(cur === 'dark' ? 'dark' : 'light')
   }
 
   return (
@@ -146,10 +183,9 @@ export default function Layout() {
             </button>
           </div>
 
-          <OrgSwitcher
-            canCreate={user?.role !== 'guest'}
-            workspaceName={me.data?.workspace?.name ?? ''}
-            workspaceLogo={me.data?.workspace?.logo ?? null}
+          <WorkspaceOrgBadge
+            name={me.data?.workspace?.name ?? ''}
+            logo={me.data?.workspace?.logo ?? null}
           />
 
           <div className="topbar-actions">
@@ -265,145 +301,14 @@ function OrgBadgeIcon({ logo }: { logo?: string | null }) {
   return <Building2 size={15} aria-hidden />
 }
 
-function OrgSwitcher({
-  canCreate,
-  workspaceName,
-  workspaceLogo,
-}: {
-  canCreate: boolean
-  workspaceName: string
-  workspaceLogo: string | null
-}) {
-  const { orgId, setOrgId } = useActiveOrg()
-  const orgs = useCustomers()
-  const qc = useQueryClient()
-  const toast = useToast()
-  const [el, setEl] = useState<HTMLButtonElement | null>(null)
-  const [open, setOpen] = useState(false)
-  const [q, setQ] = useState('')
-  const [newName, setNewName] = useState('')
-  const [creating, setCreating] = useState(false)
-  const list = (orgs.data ?? []).filter((o) => !o.archived)
-  const active = list.find((o) => o.id === orgId) ?? null
-  useEffect(() => {
-    if (orgs.data && orgId && !list.some((o) => o.id === orgId)) {
-      setOrgId(null)
-    }
-  }, [orgs.data, orgId, list, setOrgId])
-  const needle = q.trim().toLowerCase()
-  const filtered = list.filter((o) => !needle || o.name.toLowerCase().includes(needle))
-  const close = useCallback(() => {
-    setOpen(false)
-    setQ('')
-  }, [])
-  const createOrg = async () => {
-    const name = newName.trim()
-    if (!name) return
-    setCreating(true)
-    try {
-      const created = await api.post<{ id: string; name: string }>('/organizations', { name })
-      await qc.invalidateQueries({ queryKey: ['organizations'] })
-      setOrgId(created.id)
-      setNewName('')
-      toast(`Organization "${created.name}" created`)
-      close()
-    } catch (e) {
-      toast((e as Error).message)
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  // Zero or one organization: display the actual organization name directly without an unnecessary dropdown
-  if (list.length === 0) {
-    if (!workspaceName) return null
-    return (
-      <div className="org-switcher-btn org-switcher-static" title={`Organization: ${workspaceName}`}>
-        <OrgBadgeIcon logo={workspaceLogo} />
-        <span className="sr-only">Organization: </span>
-        <span className="org-switcher-name">{workspaceName}</span>
-      </div>
-    )
-  }
-
-  if (list.length === 1) {
-    const only = list[0]
-    return (
-      <div className="org-switcher-btn org-switcher-static" title={`Organization: ${only.name}`}>
-        <OrgBadgeIcon logo={only.logo ?? null} />
-        <span className="sr-only">Organization: </span>
-        <span className="org-switcher-name">{only.name}</span>
-      </div>
-    )
-  }
-
-  const displayName = active ? active.name : (workspaceName || list[0].name)
-  const displayLogo = active ? (active.logo ?? null) : workspaceLogo
-
+function WorkspaceOrgBadge({ name, logo }: { name: string; logo: string | null }) {
+  if (!name) return null
   return (
-    <>
-      <button
-        ref={setEl}
-        type="button"
-        className="org-switcher-btn"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        title={`Organization: ${displayName}`}
-      >
-        <OrgBadgeIcon logo={displayLogo} />
-        <span className="sr-only">Organization: </span>
-        <span className="org-switcher-name">{displayName}</span>
-        <ChevronDown size={14} aria-hidden />
-      </button>
-      {open && (
-        <Popover anchor={el} onClose={close} align="end" width={280}>
-          <div className="org-switcher-panel">
-            <input
-              className="input org-switcher-search"
-              placeholder="Search organizations…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              autoFocus
-              aria-label="Search organizations"
-            />
-            <div className="org-switcher-list" role="listbox" aria-label="Organizations">
-              {filtered.map((o) => {
-                const selected = orgId === o.id
-                return (
-                  <button
-                    key={o.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={`org-switcher-item ${selected ? 'active' : ''}`}
-                    onClick={() => { setOrgId(selected ? null : o.id); close() }}
-                  >
-                    <OrgBadgeIcon logo={o.logo ?? null} />
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</span>
-                    {selected && <Check size={14} />}
-                  </button>
-                )
-              })}
-              {filtered.length === 0 && <div className="menu-empty">No matching organizations</div>}
-            </div>
-            {canCreate && (
-              <div className="org-switcher-create">
-                <input
-                  className="input org-switcher-search"
-                  placeholder="New organization…"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); createOrg() } }}
-                />
-                <button type="button" className="btn btn-primary btn-sm" disabled={creating || !newName.trim()} onClick={createOrg}>
-                  Add
-                </button>
-              </div>
-            )}
-          </div>
-        </Popover>
-      )}
-    </>
+    <div className="org-switcher-btn org-switcher-static" title={`Organization: ${name}`}>
+      <OrgBadgeIcon logo={logo} />
+      <span className="sr-only">Organization: </span>
+      <span className="org-switcher-name">{name}</span>
+    </div>
   )
 }
 
