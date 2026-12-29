@@ -462,8 +462,40 @@ pub async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Merges preferences (theme, muted notification kinds, notification e-mails, board options,
-/// WikiCraft token).
+fn is_hex_color(s: &str) -> bool {
+    let Some(hex) = s.strip_prefix('#') else { return false };
+    (hex.len() == 3 || hex.len() == 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+const SIDEBAR_COLOR_KEYS: [&str; 8] = ["bg", "text", "activeBg", "activeText", "icon", "hoverBg", "hoverText", "border"];
+
+fn validate_sidebar_appearance(v: &Value) -> ApiResult<Value> {
+    if v.is_null() {
+        return Ok(Value::Null);
+    }
+    let obj = v.as_object().ok_or_else(|| ApiError::bad("sidebarAppearance must be an object or null"))?;
+    let mut clean = serde_json::Map::new();
+    for (k, val) in obj {
+        if !SIDEBAR_COLOR_KEYS.contains(&k.as_str()) {
+            return Err(ApiError::bad(format!("unknown sidebarAppearance color key: {k}")));
+        }
+        if val.is_null() {
+            continue;
+        }
+        let s = val.as_str().map(str::trim).ok_or_else(|| ApiError::bad(format!("sidebarAppearance.{k} must be a hex color")))?;
+        if s.is_empty() {
+            continue;
+        }
+        if !is_hex_color(s) {
+            return Err(ApiError::bad(format!("sidebarAppearance.{k} must be a hex color like #111315")));
+        }
+        clean.insert(k.clone(), json!(s.to_ascii_lowercase()));
+    }
+    if clean.is_empty() { Ok(Value::Null) } else { Ok(Value::Object(clean)) }
+}
+
+/// Merges preferences (theme, sidebarAppearance, muted notification kinds, notification e-mails,
+/// board options, WikiCraft token).
 pub async fn put_preferences(State(state): State<AppState>, CurrentUser(user): CurrentUser, Json(req): Json<Value>) -> ApiResult<StatusCode> {
     let obj = req.as_object().ok_or_else(|| ApiError::bad("preferences must be an object"))?;
     if serde_json::to_string(&req).map(|s| s.len()).unwrap_or(0) > 20_000 {
@@ -481,13 +513,27 @@ pub async fn put_preferences(State(state): State<AppState>, CurrentUser(user): C
     {
         return Err(ApiError::bad("WikiCraft tokens start with wct_ (create one in WikiCraft under Profile → API tokens)"));
     }
+    let validated_sidebar = match obj.get("sidebarAppearance") {
+        Some(v) => Some(validate_sidebar_appearance(v)?),
+        None => None,
+    };
     let mut cur: Value = sqlx::query_scalar("SELECT preferences FROM users WHERE id = $1").bind(user.id).fetch_one(&state.db).await?;
     if let Some(c) = cur.as_object_mut() {
         for (k, v) in obj {
+            if k == "sidebarAppearance" {
+                continue;
+            }
             if v.is_null() {
                 c.remove(k);
             } else {
                 c.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(sb) = validated_sidebar {
+            if sb.is_null() {
+                c.remove("sidebarAppearance");
+            } else {
+                c.insert("sidebarAppearance".to_string(), sb);
             }
         }
     }
@@ -693,4 +739,22 @@ pub async fn link_accept(State(state): State<AppState>, headers: HeaderMap, Json
     }
     let cookie = create_session(&state, uid, &headers).await?;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_appearance_validation() {
+        assert_eq!(validate_sidebar_appearance(&Value::Null).unwrap(), Value::Null);
+        assert_eq!(validate_sidebar_appearance(&json!({})).unwrap(), Value::Null);
+        let ok = validate_sidebar_appearance(&json!({"bg": "#0D0D0F", "text": "#fff", "activeBg": "", "border": null})).unwrap();
+        assert_eq!(ok, json!({"bg": "#0d0d0f", "text": "#fff"}));
+        assert!(validate_sidebar_appearance(&json!("not-an-object")).is_err());
+        assert!(validate_sidebar_appearance(&json!({"unknown": "#111111"})).is_err());
+        assert!(validate_sidebar_appearance(&json!({"bg": "red"})).is_err());
+        assert!(validate_sidebar_appearance(&json!({"bg": "#12345"})).is_err());
+        assert!(validate_sidebar_appearance(&json!({"bg": "url(x)"})).is_err());
+    }
 }

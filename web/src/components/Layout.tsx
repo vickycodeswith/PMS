@@ -16,6 +16,7 @@ import CommandPalette from './CommandPalette'
 import IssueView from './IssueView'
 import SidebarResizeHandle from './SidebarResizeHandle'
 import { TimerChip } from './Timer'
+import { applySidebarAppearance } from '../sidebarAppearance'
 
 const CreateCtx = createContext<(d?: CreateDefaults) => void>(() => {})
 /** Opens the "create issue" dialog with defaults (project, status, sprint, …). */
@@ -82,9 +83,15 @@ export default function Layout() {
     },
     [project.data?.key],
   )
+  const sidebarPrefKey = JSON.stringify(me.data?.preferences?.sidebarAppearance ?? null)
+  useEffect(() => {
+    applySidebarAppearance(me.data?.preferences?.sidebarAppearance)
+  }, [sidebarPrefKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const startCreate = useCallback((d?: CreateDefaults) => setCreate({ projectKey: project.data?.key, ...d }), [project.data?.key])
   const logout = async () => {
     await api.post('/auth/logout')
+    applySidebarAppearance(null)
     qc.clear()
     location.href = '/login'
   }
@@ -126,7 +133,7 @@ export default function Layout() {
               <Menu size={18} />
             </button>
             <Link to="/" className="logo-link" aria-label="PMS">
-              <Logo name="PMS" src={me.data?.workspace?.logo ?? undefined} />
+              <Logo name="PMS" />
             </Link>
           </div>
 
@@ -139,7 +146,11 @@ export default function Layout() {
             </button>
           </div>
 
-          <OrgSwitcher canCreate={user?.role !== 'guest'} />
+          <OrgSwitcher
+            canCreate={user?.role !== 'guest'}
+            workspaceName={me.data?.workspace?.name ?? ''}
+            workspaceLogo={me.data?.workspace?.logo ?? null}
+          />
 
           <div className="topbar-actions">
             <button type="button" className="btn btn-primary create-btn" onClick={() => startCreate()} title={t('Create issue (C)')}>
@@ -246,7 +257,23 @@ export default function Layout() {
   )
 }
 
-function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
+function OrgBadgeIcon({ logo }: { logo?: string | null }) {
+  const [broken, setBroken] = useState<string | null>(null)
+  if (logo && broken !== logo) {
+    return <img className="org-switcher-logo" src={logo} alt="" onError={() => setBroken(logo)} />
+  }
+  return <Building2 size={15} aria-hidden />
+}
+
+function OrgSwitcher({
+  canCreate,
+  workspaceName,
+  workspaceLogo,
+}: {
+  canCreate: boolean
+  workspaceName: string
+  workspaceLogo: string | null
+}) {
   const { orgId, setOrgId } = useActiveOrg()
   const orgs = useCustomers()
   const qc = useQueryClient()
@@ -286,7 +313,33 @@ function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
       setCreating(false)
     }
   }
-  if (!canCreate && list.length === 0) return null
+
+  // Zero or one organization: display the actual organization name directly without an unnecessary dropdown
+  if (list.length === 0) {
+    if (!workspaceName) return null
+    return (
+      <div className="org-switcher-btn org-switcher-static" title={`Organization: ${workspaceName}`}>
+        <OrgBadgeIcon logo={workspaceLogo} />
+        <span className="sr-only">Organization: </span>
+        <span className="org-switcher-name">{workspaceName}</span>
+      </div>
+    )
+  }
+
+  if (list.length === 1) {
+    const only = list[0]
+    return (
+      <div className="org-switcher-btn org-switcher-static" title={`Organization: ${only.name}`}>
+        <OrgBadgeIcon logo={only.logo ?? null} />
+        <span className="sr-only">Organization: </span>
+        <span className="org-switcher-name">{only.name}</span>
+      </div>
+    )
+  }
+
+  const displayName = active ? active.name : (workspaceName || list[0].name)
+  const displayLogo = active ? (active.logo ?? null) : workspaceLogo
+
   return (
     <>
       <button
@@ -295,11 +348,11 @@ function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
         className="org-switcher-btn"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        title={active ? `Organization: ${active.name}` : 'Organization: All organizations'}
+        title={`Organization: ${displayName}`}
       >
-        <Building2 size={15} aria-hidden />
+        <OrgBadgeIcon logo={displayLogo} />
         <span className="sr-only">Organization: </span>
-        <span className="org-switcher-name">{active ? active.name : 'All organizations'}</span>
+        <span className="org-switcher-name">{displayName}</span>
         <ChevronDown size={14} aria-hidden />
       </button>
       {open && (
@@ -314,25 +367,23 @@ function OrgSwitcher({ canCreate }: { canCreate: boolean }) {
               aria-label="Search organizations"
             />
             <div className="org-switcher-list" role="listbox" aria-label="Organizations">
-              <button
-                type="button"
-                className={`org-switcher-item ${!orgId ? 'active' : ''}`}
-                onClick={() => { setOrgId(null); close() }}
-              >
-                <span style={{ flex: 1 }}>All organizations</span>
-                {!orgId && <Check size={14} />}
-              </button>
-              {filtered.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  className={`org-switcher-item ${orgId === o.id ? 'active' : ''}`}
-                  onClick={() => { setOrgId(o.id); close() }}
-                >
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</span>
-                  {orgId === o.id && <Check size={14} />}
-                </button>
-              ))}
+              {filtered.map((o) => {
+                const selected = orgId === o.id
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className={`org-switcher-item ${selected ? 'active' : ''}`}
+                    onClick={() => { setOrgId(selected ? null : o.id); close() }}
+                  >
+                    <OrgBadgeIcon logo={o.logo ?? null} />
+                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{o.name}</span>
+                    {selected && <Check size={14} />}
+                  </button>
+                )
+              })}
               {filtered.length === 0 && <div className="menu-empty">No matching organizations</div>}
             </div>
             {canCreate && (

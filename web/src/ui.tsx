@@ -40,6 +40,7 @@ export interface Customer {
   name: string
   number?: string | null
   archived?: boolean
+  logo?: string | null
 }
 
 /** The workspace's customers (the organizations list; guests don't see it). */

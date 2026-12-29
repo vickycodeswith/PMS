@@ -13357,6 +13357,11 @@ paths:
                     - 'null'
                   archived:
                     type: boolean
+                  logo:
+                    type:
+                    - string
+                    - 'null'
+                    description: URL of this organization's logo, if uploaded
                   projects:
                     type: array
                     items:
@@ -13446,6 +13451,79 @@ paths:
       summary: Delete an organization (workspace admins)
       operationId: deleteOrganization
       description: Its requests keep their requesters.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /organizations/{id}/logo:
+    get:
+      tags:
+      - Templates & service levels
+      summary: An organization's logo
+      operationId: getOrganizationLogo
+      description: Returns the PNG, JPEG, GIF or WebP logo uploaded for this organization (not for guests).
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Image bytes
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Templates & service levels
+      summary: Upload or replace an organization's logo (workspace admins)
+      operationId: putOrganizationLogo
+      description: Raw PNG, JPEG, GIF or WebP image body, up to 512 KB.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Templates & service levels
+      summary: Remove an organization's logo (workspace admins)
+      operationId: deleteOrganizationLogo
       parameters:
       - name: id
         in: path
@@ -21223,6 +21301,11 @@ components:
         archived:
           type: boolean
           description: kept in reports, not offered for new work
+        logo:
+          type:
+          - string
+          - 'null'
+          description: URL of this organization's logo, if uploaded
       required:
       - id
       - name

@@ -6,15 +6,33 @@
 //! or with colleagues, who then follow and answer it too.
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use chrono::Utc;
+use object_store::ObjectStoreExt;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::access::Role;
 use crate::app::{AppState, audit, new_id};
-use crate::auth::{CurrentUser, User};
+use crate::auth::{CurrentUser, SessionUser, User, require_admin};
 use crate::error::{ApiError, ApiResult};
+
+const ORG_LOGO_MAX: usize = 512 * 1024;
+
+fn org_logo_key(workspace: Uuid, org_id: Uuid) -> object_store::path::Path {
+    object_store::path::Path::from(format!("workspace/{workspace}/organization/{org_id}/logo"))
+}
+
+pub fn org_logo_url(org_id: Uuid, logo_at: Option<i64>) -> Value {
+    match logo_at {
+        Some(v) => json!(format!("/api/organizations/{org_id}/logo?v={v}")),
+        None => Value::Null,
+    }
+}
 
 fn staff(user: &User) -> ApiResult<()> {
     if user.is_guest() { Err(ApiError::Denied("guests don't manage organizations".into())) } else { Ok(()) }
@@ -98,13 +116,13 @@ fn duplicate(e: sqlx::Error) -> ApiError {
 /// `GET /organizations`: the workspace's organizations with their members and open requests counted.
 pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
     staff(&user)?;
-    type R = (Uuid, String, Vec<String>, i32, i64, i64, Option<String>, Option<String>, bool);
+    type R = (Uuid, String, Vec<String>, i32, i64, i64, Option<String>, Option<String>, bool, Option<i64>);
     let rows: Vec<R> = sqlx::query_as(
         "SELECT o.id, o.name, o.domains, o.sla_percent,
                 (SELECT count(*) FROM organization_members m WHERE m.organization_id = o.id),
                 (SELECT count(*) FROM issue_requesters r JOIN issues i ON i.id = r.issue_id JOIN statuses s ON s.id = i.status_id
                   WHERE r.organization_id = o.id AND i.deleted_at IS NULL AND s.category <> 'done'),
-                o.number, o.contact, o.archived_at IS NOT NULL
+                o.number, o.contact, o.archived_at IS NOT NULL, o.logo_at
            FROM organizations o WHERE o.workspace_id = $1 ORDER BY lower(o.name)",
     )
     .bind(user.workspace_id)
@@ -112,9 +130,9 @@ pub async fn list(State(state): State<AppState>, CurrentUser(user): CurrentUser)
     .await?;
     Ok(Json(json!(
         rows.into_iter()
-            .map(|(id, name, domains, sla, members, open, number, contact, archived)| json!({
+            .map(|(id, name, domains, sla, members, open, number, contact, archived, logo_at)| json!({
                 "id": id, "name": name, "domains": domains, "slaPercent": sla, "memberCount": members, "openRequests": open,
-                "number": number, "contact": contact, "archived": archived,
+                "number": number, "contact": contact, "archived": archived, "logo": org_logo_url(id, logo_at),
             }))
             .collect::<Vec<_>>()
     )))
@@ -176,8 +194,8 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
     .fetch_all(&state.db)
     .await?;
     let requests = crate::issues::load_many_for(&state, user.id, &ids).await?;
-    let (number, contact, archived): (Option<String>, Option<String>, bool) =
-        sqlx::query_as("SELECT number, contact, archived_at IS NOT NULL FROM organizations WHERE id = $1").bind(id).fetch_one(&state.db).await?;
+    let (number, contact, archived, logo_at): (Option<String>, Option<String>, bool, Option<i64>) =
+        sqlx::query_as("SELECT number, contact, archived_at IS NOT NULL, logo_at FROM organizations WHERE id = $1").bind(id).fetch_one(&state.db).await?;
     // the projects that belong to it (the ones the caller sees)
     let visible = crate::access::visible_projects(&state, &user).await?;
     let projects: Vec<(String, String)> = sqlx::query_as("SELECT key, name FROM projects WHERE customer_id = $1 AND id = ANY($2) ORDER BY key")
@@ -187,7 +205,7 @@ pub async fn get(State(state): State<AppState>, CurrentUser(user): CurrentUser, 
         .await?;
     Ok(Json(json!({
         "id": id, "name": name, "domains": domains, "notes": notes, "slaPercent": sla,
-        "number": number, "contact": contact, "archived": archived,
+        "number": number, "contact": contact, "archived": archived, "logo": org_logo_url(id, logo_at),
         "projects": projects.into_iter().map(|(k, n)| json!({"key": k, "name": n})).collect::<Vec<_>>(),
         "members": members.into_iter().map(|(e, n)| json!({"email": e, "name": n})).collect::<Vec<_>>(),
         "requests": requests,
@@ -242,9 +260,63 @@ pub async fn delete(State(state): State<AppState>, CurrentUser(user): CurrentUse
         return Err(ApiError::Denied("only workspace admins delete organizations".into()));
     }
     let (name, ..) = org(&state, &user, id).await?;
+    let _ = state.blobs.delete(&org_logo_key(user.workspace_id, id)).await;
     sqlx::query("DELETE FROM organizations WHERE id = $1").bind(id).execute(&state.db).await?;
     audit(&state, user.workspace_id, Some(user.id), "organization.deleted", Some(name), json!({})).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PUT /organizations/{id}/logo` (workspace admins): upload or replace this organization's logo.
+pub async fn put_logo(State(state): State<AppState>, SessionUser(user): SessionUser, Path(id): Path<Uuid>, body: Bytes) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    let (name, ..) = org(&state, &user, id).await?;
+    if body.len() > ORG_LOGO_MAX {
+        return Err(ApiError::bad("the logo is 512 KB at most"));
+    }
+    let mime = crate::features::image_type(&body).ok_or_else(|| ApiError::bad("the logo is a PNG, JPEG, GIF or WebP image"))?;
+    let at = Utc::now().timestamp_millis();
+    state.blobs.put(&org_logo_key(user.workspace_id, id), body.into()).await.map_err(|e| ApiError::Internal(anyhow::anyhow!("storage: {e}")))?;
+    sqlx::query("UPDATE organizations SET logo_type = $3, logo_at = $4 WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(user.workspace_id)
+        .bind(mime)
+        .bind(at)
+        .execute(&state.db)
+        .await?;
+    audit(&state, user.workspace_id, Some(user.id), "organization.logo", Some(name), json!({"organizationId": id, "type": mime})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /organizations/{id}/logo` (workspace admins): remove this organization's logo.
+pub async fn delete_logo(State(state): State<AppState>, SessionUser(user): SessionUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    let (name, ..) = org(&state, &user, id).await?;
+    let _ = state.blobs.delete(&org_logo_key(user.workspace_id, id)).await;
+    sqlx::query("UPDATE organizations SET logo_type = NULL, logo_at = NULL WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(user.workspace_id)
+        .execute(&state.db)
+        .await?;
+    audit(&state, user.workspace_id, Some(user.id), "organization.logo", Some(name), json!({"organizationId": id, "removed": true})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /organizations/{id}/logo`: serve this organization's logo to workspace staff.
+pub async fn logo(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Response> {
+    staff(&user)?;
+    let row: Option<Option<String>> = sqlx::query_scalar("SELECT logo_type FROM organizations WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(user.workspace_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let mime = row.flatten().ok_or(ApiError::NotFound("logo"))?;
+    let got = state.blobs.get(&org_logo_key(user.workspace_id, id)).await.map_err(|_| ApiError::NotFound("logo"))?;
+    let bytes = got.bytes().await.map_err(|e| ApiError::Internal(e.into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400".to_string()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string())],
+        Body::from(bytes),
+    )
+        .into_response())
 }
 
 fn email(v: &Value) -> ApiResult<String> {
