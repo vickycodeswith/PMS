@@ -30,9 +30,6 @@
 .st-photo { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .st-photo label.btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* appearance: single compact theme setting */
-.st-appearance-field { max-width: 260px; margin-bottom: 0; }
-
 /* switches and toggle rows */
 .st-toggles { display: flex; flex-direction: column; }
 .st-toggle { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); cursor: pointer; }

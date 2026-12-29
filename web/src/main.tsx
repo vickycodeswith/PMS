@@ -5,20 +5,9 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClient } from './queryClient'
 import './styles.css'
 import { chooseLanguage, loadLanguage, rememberedLanguage } from './i18n'
+import { applyAppearanceDom, readLocalAppearance } from './appearance'
 
-
-try {
-  const theme = localStorage.getItem('tc-theme')
-  if (theme === 'system') {
-    document.documentElement.dataset.theme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-  } else if (theme === 'light' || theme === 'dark') {
-    document.documentElement.dataset.theme = theme
-  } else {
-    document.documentElement.dataset.theme = 'dark'
-  }
-} catch {
-  document.documentElement.dataset.theme = 'dark'
-}
+applyAppearanceDom(readLocalAppearance())
 
 // the language first, then the app: labels defined when modules load are translated too. The
 // service desk portal (/portal) is a small app of its own for people without an account, in their
