@@ -200,12 +200,4 @@ async fn time_for_customers_with_rates_and_closed_periods() {
     assert_eq!(send(&mia, Method::DELETE, app.url(&format!("/organizations/{acme}/logo")), serde_json::Value::Null).await.0, 403);
     assert_eq!(send(&admin, Method::DELETE, app.url(&format!("/organizations/{acme}/logo")), serde_json::Value::Null).await.0, 204);
     assert_eq!(get(&mia, app.url(&format!("/organizations/{acme}"))).await["logo"], serde_json::Value::Null);
-
-    // per-user sidebar appearance preferences: validated and isolated between users
-    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": {"bg": "javascript:alert(1)"}})).await.0, 400);
-    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": {"bg": "#0B2E33", "activeText": "#C9F1E8"}})).await.0, 204);
-    assert_eq!(get(&mia, app.url("/me")).await["preferences"]["sidebarAppearance"], json!({"bg": "#0b2e33", "activeText": "#c9f1e8"}));
-    assert!(get(&admin, app.url("/me")).await["preferences"].get("sidebarAppearance").is_none());
-    assert_eq!(send(&mia, Method::PUT, app.url("/me/preferences"), json!({"sidebarAppearance": null})).await.0, 204);
-    assert!(get(&mia, app.url("/me")).await["preferences"].get("sidebarAppearance").is_none());
 }

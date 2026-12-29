@@ -2,14 +2,10 @@ import { t, AVAILABLE, LANGUAGES, chooseLanguage, locale, rememberLanguage } fro
 import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, BookOpen, CalendarDays, CalendarOff, Camera, Check, ChevronDown, Contrast, Copy, Download, ExternalLink, FolderKanban, House, KeyRound, Lock, Monitor, Moon, Palette, RotateCcw, ShieldCheck, Sun, Trash, User } from 'lucide-react'
+import { Bell, BookOpen, CalendarDays, CalendarOff, Camera, Check, Copy, Download, ExternalLink, KeyRound, Lock, Palette, ShieldCheck, Trash, User } from 'lucide-react'
 import { api, ago, shortDate, type Me } from '../api'
 import { Avatar, Confirm, ErrorBox, Loading, PasswordInput, useMe, useSetup, useToast } from '../ui'
-import {
-  SIDEBAR_COLOR_FIELDS, SIDEBAR_PRESETS, applySidebarAppearance, contrastRatio,
-  isValidHexColor, normalizeHex, parseSidebarAppearance, sidebarAppearanceToVars,
-  type SidebarAppearance, type SidebarColorKey,
-} from '../sidebarAppearance'
+import { applyThemeChoice, useThemeChoice, type ThemeChoice } from '../components/Layout'
 import { providerName, type SignInMethods } from '../components/Sso'
 import { SecuritySettings } from '../components/Security'
 import { CalendarFeedsSettings } from '../components/CalendarFeeds'
@@ -121,7 +117,7 @@ export default function Settings() {
           <Section id="security" icon={<ShieldCheck size={16} />} title={t('Security')} desc={t('Two-factor authentication, passkeys and where you’re signed in.')}>
             <SecuritySettings />
           </Section>
-          <AppearanceSection me={data} />
+          <AppearanceSection />
           <NotificationsSection me={data} />
           <TokensSection me={data} preset={preset} />
           <Section id="calendar" icon={<CalendarDays size={16} />} title={t('Calendar feeds')} desc={t('Due dates, sprints and releases in your own calendar app: it subscribes to a secret address and stays up to date. A feed shows only what you may see.')}>
@@ -409,315 +405,29 @@ function PasswordSection() {
 
 // ---- appearance ----
 
-type Theme = 'light' | 'dark' | 'contrast' | 'system'
-
-function readTheme(): Theme {
-  const v = document.documentElement.dataset.theme
-  return v === 'light' || v === 'dark' || v === 'contrast' ? v : 'system'
-}
-
-function applyTheme(theme: Theme) {
-  const root = document.documentElement
-  try {
-    if (theme === 'system') {
-      delete root.dataset.theme
-      localStorage.removeItem('tc-theme')
-    } else {
-      root.dataset.theme = theme
-      localStorage.setItem('tc-theme', theme)
-    }
-  } catch {
-    /* storage unavailable: the choice lasts until the page reloads */
-  }
-}
-
-const THEMES: { id: Theme; icon: ReactNode; label: () => string; desc: () => string }[] = [
-  { id: 'light', icon: <Sun size={18} />, label: () => t('Light'), desc: () => t('Dark text on a light background.') },
-  { id: 'dark', icon: <Moon size={18} />, label: () => t('Dark'), desc: () => t('Easier on the eyes in dim light.') },
-  { id: 'contrast', icon: <Contrast size={18} />, label: () => t('High contrast'), desc: () => t('Stronger text, borders and focus rings.') },
-  { id: 'system', icon: <Monitor size={18} />, label: () => t('Follow system'), desc: () => t('Light or dark, like your device.') },
+const THEME_OPTIONS: { id: ThemeChoice; label: string }[] = [
+  { id: 'light', label: 'Light' },
+  { id: 'dark', label: 'Dark' },
+  { id: 'system', label: 'System' },
 ]
 
-function AppearanceSection({ me }: { me: Me }) {
-  const qc = useQueryClient()
-  const toast = useToast()
-  const [theme, setTheme] = useState<Theme>(readTheme)
-  const savedSidebar = useMemo(() => parseSidebarAppearance(me.preferences?.sidebarAppearance), [me.preferences?.sidebarAppearance])
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [draft, setDraft] = useState<SidebarAppearance>(savedSidebar)
-  const [hexInputs, setHexInputs] = useState<Partial<Record<SidebarColorKey, string>>>(() => ({ ...savedSidebar }))
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
-
-  useEffect(() => {
-    setDraft(savedSidebar)
-    setHexInputs({ ...savedSidebar })
-  }, [savedSidebar])
-
-  // the top bar's theme toggle changes it too
-  useEffect(() => {
-    const obs = new MutationObserver(() => setTheme(readTheme()))
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => obs.disconnect()
-  }, [])
-
-  const isLightMode = theme === 'light' || theme === 'contrast'
-  const effectiveColor = (key: SidebarColorKey) => {
-    const field = SIDEBAR_COLOR_FIELDS.find((f) => f.key === key)!
-    return draft[key] ?? (isLightMode ? field.lightDefault : field.darkDefault)
-  }
-
-  const dirty = JSON.stringify(draft) !== JSON.stringify(savedSidebar)
-  const hasCustom = Object.keys(draft).length > 0 || Object.keys(savedSidebar).length > 0
-
-  const setColor = (key: SidebarColorKey, value: string) => {
-    setErr('')
-    setHexInputs((prev) => ({ ...prev, [key]: value }))
-    if (value.trim() === '') {
-      setDraft((prev) => {
-        const next = { ...prev }
-        delete next[key]
-        return next
-      })
-      return
-    }
-    if (isValidHexColor(value)) {
-      const hex = normalizeHex(value)
-      setDraft((prev) => ({ ...prev, [key]: hex }))
-    }
-  }
-
-  const applyPreset = (colors: SidebarAppearance) => {
-    setErr('')
-    setDraft({ ...colors })
-    setHexInputs({ ...colors })
-  }
-
-  const saveSidebar = async () => {
-    setErr('')
-    // Validate any manually typed hex inputs
-    for (const field of SIDEBAR_COLOR_FIELDS) {
-      const raw = hexInputs[field.key]
-      if (raw !== undefined && raw.trim() !== '' && !isValidHexColor(raw)) {
-        setErr(`Enter a valid hex colour for "${field.label}" (e.g. #111315).`)
-        return
-      }
-    }
-    const payload = Object.keys(draft).length > 0 ? draft : null
-    setBusy(true)
-    try {
-      await api.put('/me/preferences', { sidebarAppearance: payload })
-      applySidebarAppearance(payload)
-      qc.setQueryData<Me | undefined>(['me'], (old) => {
-        if (!old) return old
-        const nextPrefs = { ...(old.preferences ?? {}) }
-        if (payload) nextPrefs.sidebarAppearance = payload
-        else delete nextPrefs.sidebarAppearance
-        return { ...old, preferences: nextPrefs }
-      })
-      await qc.invalidateQueries({ queryKey: ['me'] })
-      toast('Sidebar appearance saved')
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const resetSidebar = async () => {
-    setErr('')
-    setBusy(true)
-    try {
-      await api.put('/me/preferences', { sidebarAppearance: null })
-      setDraft({})
-      setHexInputs({})
-      applySidebarAppearance(null)
-      qc.setQueryData<Me | undefined>(['me'], (old) => {
-        if (!old) return old
-        const nextPrefs = { ...(old.preferences ?? {}) }
-        delete nextPrefs.sidebarAppearance
-        return { ...old, preferences: nextPrefs }
-      })
-      await qc.invalidateQueries({ queryKey: ['me'] })
-      toast('Sidebar appearance reset to default')
-    } catch (e) {
-      setErr((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const bgEffective = effectiveColor('bg')
-  const textEffective = effectiveColor('text')
-  const activeBgEffective = effectiveColor('activeBg')
-  const activeTextEffective = effectiveColor('activeText')
-  const hoverBgEffective = effectiveColor('hoverBg')
-  const hoverTextEffective = effectiveColor('hoverText')
-
-  const contrastWarningFor = (key: SidebarColorKey): string | null => {
-    let ratio: number | null = null
-    if (key === 'text') ratio = contrastRatio(textEffective, bgEffective)
-    else if (key === 'activeText') ratio = contrastRatio(activeTextEffective, activeBgEffective)
-    else if (key === 'hoverText') ratio = contrastRatio(hoverTextEffective, hoverBgEffective)
-    if (ratio !== null && ratio < 4.5) return `Low contrast (${ratio.toFixed(1)}:1)`
-    return null
-  }
-
-  const previewSwatches = [bgEffective, activeBgEffective, activeTextEffective, effectiveColor('border')]
-
+function AppearanceSection() {
+  const [theme] = useThemeChoice()
   return (
-    <Section id="appearance" icon={<Palette size={16} />} title={t('Appearance')} desc="Theme is saved in this browser. Sidebar Appearance is saved to your account and syncs across devices.">
-      <div className="st-appearance-controls">
-        <div className="field st-appearance-field">
-          <label htmlFor="st-theme-select">{t('Theme')}</label>
-          <select
-            id="st-theme-select"
-            className="select"
-            value={theme}
-            onChange={(e) => {
-              const next = e.target.value as Theme
-              applyTheme(next)
-              setTheme(next)
-            }}
-          >
-            {THEMES.map((th) => (
-              <option key={th.id} value={th.id}>{th.label()}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="field st-appearance-field">
-          <span className="field-label">Sidebar Appearance</span>
-          <button
-            type="button"
-            className="st-sb-dropdown-btn"
-            aria-expanded={sidebarOpen}
-            aria-controls="st-sb-panel"
-            onClick={() => setSidebarOpen((o) => !o)}
-          >
-            <span className="st-sb-swatch-strip" aria-hidden>
-              {previewSwatches.map((c, idx) => (
-                <span key={idx} className="st-sb-mini-dot" style={{ background: c }} />
-              ))}
-            </span>
-            <span className="st-sb-dropdown-label">
-              {Object.keys(savedSidebar).length > 0 ? 'Custom colours' : 'Default (Theme)'}
-            </span>
-            <ChevronDown size={15} className={`st-sb-caret ${sidebarOpen ? 'open' : ''}`} aria-hidden />
-          </button>
-        </div>
+    <Section id="appearance" icon={<Palette size={16} />} title={t('Appearance')} desc={t('Saved in this browser only.')}>
+      <div className="field st-appearance-field">
+        <label htmlFor="st-theme-select">{t('Theme')}</label>
+        <select
+          id="st-theme-select"
+          className="select"
+          value={theme}
+          onChange={(e) => applyThemeChoice(e.target.value as ThemeChoice)}
+        >
+          {THEME_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.label}</option>
+          ))}
+        </select>
       </div>
-
-      {sidebarOpen && (
-        <div id="st-sb-panel" className="st-sb-panel">
-          <div className="st-sb-presets">
-            <span className="small faint">Presets:</span>
-            {SIDEBAR_PRESETS.map((preset) => {
-              const active = JSON.stringify(draft) === JSON.stringify(preset.colors)
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`btn btn-sm st-sb-preset-btn ${active ? 'active' : ''}`}
-                  onClick={() => applyPreset(preset.colors)}
-                >
-                  {preset.colors.bg && (
-                    <span
-                      className="st-sb-preset-dot"
-                      style={{ background: preset.colors.bg, borderColor: preset.colors.activeText ?? preset.colors.border }}
-                      aria-hidden
-                    />
-                  )}
-                  <span>{preset.name}</span>
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="st-sb-layout">
-            <div className="st-sb-fields">
-              {SIDEBAR_COLOR_FIELDS.map((field) => {
-                const value = effectiveColor(field.key)
-                const rawHex = hexInputs[field.key] ?? draft[field.key] ?? ''
-                const warn = contrastWarningFor(field.key)
-                const invalid = rawHex !== '' && !isValidHexColor(rawHex)
-                return (
-                  <div key={field.key} className="st-sb-row">
-                    <div className="st-sb-row-label">
-                      <label htmlFor={`sb-hex-${field.key}`} className="small">{field.label}</label>
-                      {warn && <span className="st-sb-contrast-warn" role="status">{warn}</span>}
-                    </div>
-                    <div className="st-sb-row-controls">
-                      <div className="st-sb-swatches">
-                        {field.swatches.map((sw) => (
-                          <button
-                            key={sw}
-                            type="button"
-                            className={`st-sb-swatch ${draft[field.key] === sw ? 'active' : ''}`}
-                            style={{ background: sw }}
-                            title={sw}
-                            aria-label={`${field.label} preset ${sw}`}
-                            onClick={() => setColor(field.key, sw)}
-                          />
-                        ))}
-                      </div>
-                      <input
-                        type="color"
-                        className="st-sb-color-picker"
-                        value={isValidHexColor(value) ? normalizeHex(value) : '#111315'}
-                        aria-label={`${field.label} colour picker`}
-                        onChange={(e) => setColor(field.key, e.target.value)}
-                      />
-                      <input
-                        id={`sb-hex-${field.key}`}
-                        type="text"
-                        className={`input input-sm st-sb-hex-input ${invalid ? 'st-invalid' : ''}`}
-                        value={rawHex}
-                        placeholder={isLightMode ? field.lightDefault : field.darkDefault}
-                        aria-invalid={invalid}
-                        onChange={(e) => setColor(field.key, e.target.value)}
-                      />
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="st-sb-preview-wrap" aria-label="Sidebar preview">
-              <span className="small faint st-sb-preview-title">Live preview</span>
-              <div className="st-sb-preview" style={sidebarAppearanceToVars(draft)}>
-                <div className="st-sb-prev-item">
-                  <House size={14} aria-hidden />
-                  <span>My work</span>
-                </div>
-                <div className="st-sb-prev-item is-active">
-                  <FolderKanban size={14} aria-hidden />
-                  <span>Projects</span>
-                </div>
-                <div className="st-sb-prev-item is-hover">
-                  <Palette size={14} aria-hidden />
-                  <span>Hover state</span>
-                </div>
-                <div className="st-sb-prev-item">
-                  <User size={14} aria-hidden />
-                  <span>People &amp; teams</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="st-sb-foot">
-            {err && <span className="error-text small" role="alert">{err}</span>}
-            <span className="spacer" />
-            <button type="button" className="btn btn-sm" disabled={busy || !hasCustom} onClick={resetSidebar}>
-              <RotateCcw size={13} aria-hidden /> Reset to Default
-            </button>
-            <button type="button" className="btn btn-sm btn-primary" disabled={busy || !dirty} onClick={saveSidebar}>
-              {busy ? 'Saving…' : 'Save Changes'}
-            </button>
-          </div>
-        </div>
-      )}
     </Section>
   )
 }

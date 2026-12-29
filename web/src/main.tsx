@@ -9,7 +9,13 @@ import { chooseLanguage, loadLanguage, rememberedLanguage } from './i18n'
 
 try {
   const theme = localStorage.getItem('tc-theme')
-  document.documentElement.dataset.theme = theme || 'dark'
+  if (theme === 'system') {
+    document.documentElement.dataset.theme = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  } else if (theme === 'light' || theme === 'dark') {
+    document.documentElement.dataset.theme = theme
+  } else {
+    document.documentElement.dataset.theme = 'dark'
+  }
 } catch {
   document.documentElement.dataset.theme = 'dark'
 }
