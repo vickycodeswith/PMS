@@ -580,10 +580,10 @@ export default function MeetingDetail() {
         </div>
       </div>
 
-      {/* 1. Compact Meeting Information Card */}
-      <header className="mo-header-card" aria-label="Meeting information">
-        <div className="mo-header-top">
-          <div className="mo-header-main">
+      {/* 1. Compact Meeting Header (individual cards) */}
+      <header className="mo-hdr-grid" aria-label="Meeting information">
+        <div className="mo-hdr-top">
+          <div className="mo-block mo-title-card">
             <h1>{meeting.title}</h1>
             {meeting.description && <p className="mo-header-agenda mo-pre">{meeting.description}</p>}
             {(meeting.organization || meeting.project) && (
@@ -605,7 +605,7 @@ export default function MeetingDetail() {
             )}
           </div>
 
-          <div className="mo-header-status">
+          <div className="mo-block mo-status-card">
             {perms.canEdit ? (
               <select
                 id="mo-quick-status"
@@ -626,17 +626,17 @@ export default function MeetingDetail() {
           </div>
         </div>
 
-        <div className="mo-meta-strip">
-          <span className="mo-meta-item" title={formatMeetingWhen(meeting)}>
+        <div className="mo-hdr-meta">
+          <div className="mo-block mo-meta-card" title={formatMeetingWhen(meeting)}>
             <CalendarDays size={14} aria-hidden />
             <span>{formatLocalDate(meeting.date)}</span>
-          </span>
-          <span className="mo-meta-item">
+          </div>
+          <div className="mo-block mo-meta-card">
             <Clock size={14} aria-hidden />
             <span>{meeting.startTime}–{meeting.endTime}</span>
             <span className="faint">({formatDuration(meeting.durationSeconds)})</span>
-          </span>
-          <span className="mo-meta-item">
+          </div>
+          <div className="mo-block mo-meta-card">
             {meeting.organizer ? (
               <span className="mo-person-inline">
                 <Avatar name={meeting.organizer.name} id={meeting.organizer.id} size={18} decorative />
@@ -645,32 +645,30 @@ export default function MeetingDetail() {
             ) : (
               <span className="faint">{t('None')}</span>
             )}
-          </span>
+          </div>
           {meeting.roomNumber && (
-            <span className="mo-meta-item">
-              <MapPin size={14} aria-hidden />
+            <div className="mo-block mo-meta-card">
+              <Building2 size={14} aria-hidden />
               <span>Room {meeting.roomNumber}</span>
-            </span>
+            </div>
           )}
           {meeting.location && (
-            <span className="mo-meta-item mo-meta-loc">
+            <div className="mo-block mo-meta-card mo-meta-link-card">
+              <MapPin size={14} aria-hidden />
               {isHttpUrl(meeting.location) ? (
                 <a href={meeting.location} target="_blank" rel="noopener noreferrer" className="mo-ext-link">
-                  <ExternalLink size={13} aria-hidden />
                   <span>{meeting.location}</span>
+                  <ExternalLink size={12} aria-hidden />
                 </a>
               ) : (
-                <>
-                  <MapPin size={14} aria-hidden />
-                  <span>{meeting.location}</span>
-                </>
+                <span className="mo-meta-text-trunc">{meeting.location}</span>
               )}
-            </span>
+            </div>
           )}
         </div>
 
         {editableParticipants.length > 0 && (
-          <div className="mo-att-bar no-print" role="group" aria-label="Attendance">
+          <div className="mo-block mo-att-card no-print" role="group" aria-label="Attendance">
             <span className="mo-inline-label">Attendance</span>
             <select
               className="select select-sm mo-att-person-select"
@@ -951,10 +949,10 @@ function MomSection({
 
   return (
     <section className="mo-section mom-section" aria-labelledby="mo-sec-mom">
-      <form className="mom-card" onSubmit={saveMom}>
-        <div className="mom-card-head">
+      <form className="mom-shell" onSubmit={saveMom}>
+        <div className="mo-block mom-head-bar">
           <div className="mom-card-title">
-            <h2 id="mo-sec-mom"><NotebookPen size={17} aria-hidden /> Minutes of Meeting (MoM)</h2>
+            <h2 id="mo-sec-mom"><NotebookPen size={16} aria-hidden /> Minutes of Meeting (MoM)</h2>
             {meeting.momSavedAt && (
               <span className="badge badge-success mom-saved-badge">
                 Saved {formatLocalDateTime(meeting.momSavedAt)}{meeting.momSavedBy ? ` · ${meeting.momSavedBy.name}` : ''}
@@ -966,33 +964,33 @@ function MomSection({
           )}
         </div>
 
-        {/* Discussion Points */}
+        {/* Discussion Points (individual compact blocks; narrow textarea with retained height) */}
         <div className="mom-points-list" role="list" aria-label="Discussion points">
           {canSaveMom ? (
             rows.map((row, idx) => (
-              <div key={row.key} className="mom-point-row" role="listitem">
-                <span className="mom-point-num" aria-hidden>{idx + 1}</span>
+              <div key={row.key} className="mom-point-blocks" role="listitem">
+                <div className="mo-block mom-num-block" aria-hidden>{idx + 1}</div>
                 <textarea
                   className="input mom-point-textarea"
-                  rows={2}
+                  rows={3}
                   value={row.text}
                   onChange={(e) => updatePointText(row.key, e.target.value)}
                   placeholder="Write discussion point here..."
                   aria-label={`Discussion point ${idx + 1}`}
                 />
-                <div className="mom-point-actions">
-                  <div className="mom-point-members">
-                    <InvolvedMembersSelect
-                      people={allPeople}
-                      selectedIds={row.memberIds}
-                      onToggle={(uid) => togglePointMember(row.key, uid)}
-                      onClear={() => clearPointMembers(row.key)}
-                      pointIndex={idx}
-                    />
-                  </div>
+                <div className="mo-block mom-members-block">
+                  <InvolvedMembersSelect
+                    people={allPeople}
+                    selectedIds={row.memberIds}
+                    onToggle={(uid) => togglePointMember(row.key, uid)}
+                    onClear={() => clearPointMembers(row.key)}
+                    pointIndex={idx}
+                  />
+                </div>
+                <div className="mo-block mom-del-block no-print">
                   <button
                     type="button"
-                    className="icon-btn mom-point-del no-print"
+                    className="icon-btn mom-point-del"
                     title="Delete point"
                     aria-label={`Delete point ${idx + 1}`}
                     onClick={() => removePoint(row.key)}
@@ -1003,25 +1001,29 @@ function MomSection({
               </div>
             ))
           ) : meeting.discussions.length === 0 ? (
-            <div className="mom-empty-points faint small">No discussion points added yet.</div>
+            <div className="mo-block mom-empty-points faint small">No discussion points added yet.</div>
           ) : (
             meeting.discussions.map((d, idx) => {
               const members = (d.members ?? []).length > 0
                 ? (d.members ?? []).map((m) => m.name)
                 : d.responsible?.name ? [d.responsible.name] : []
               return (
-                <div key={d.id} className="mom-point-row mom-point-readonly" role="listitem">
-                  <span className="mom-point-num" aria-hidden>{idx + 1}</span>
-                  <p className="mo-pre mom-point-text">{d.details || d.title}</p>
-                  {members.length > 0 && (
-                    <div className="mom-point-members">
+                <div key={d.id} className="mom-point-blocks mom-point-readonly" role="listitem">
+                  <div className="mo-block mom-num-block" aria-hidden>{idx + 1}</div>
+                  <div className="mo-block mom-text-readonly">
+                    <p className="mo-pre mom-point-text">{d.details || d.title}</p>
+                  </div>
+                  <div className="mo-block mom-members-block">
+                    {members.length > 0 ? (
                       <span className="mom-ms-chips">
                         {members.map((name) => (
                           <span key={name} className="mom-ms-chip">{name}</span>
                         ))}
                       </span>
-                    </div>
-                  )}
+                    ) : (
+                      <span className="faint small">—</span>
+                    )}
+                  </div>
                 </div>
               )
             })
@@ -1036,26 +1038,25 @@ function MomSection({
           </div>
         )}
 
-        {/* Notes (optional) */}
-        <div className="mom-field-block">
-          <label htmlFor="mom-notes" className="mom-field-label">Notes (optional)</label>
-          {canSaveMom ? (
-            <textarea
-              id="mom-notes"
-              className="input mom-notes-textarea"
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Add any additional notes..."
-            />
-          ) : (
-            <div className="mom-readonly-box mo-pre small">{meeting.momNotes || <span className="faint">No additional notes.</span>}</div>
-          )}
-        </div>
+        {/* Bottom 3 separate compact cards in one row on desktop */}
+        <div className="mom-bottom-grid">
+          <div className="mo-block mom-bottom-card">
+            <label htmlFor="mom-notes" className="mom-field-label">Notes</label>
+            {canSaveMom ? (
+              <textarea
+                id="mom-notes"
+                className="input mom-notes-textarea"
+                rows={3}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Add any additional notes..."
+              />
+            ) : (
+              <div className="mom-readonly-box mo-pre small">{meeting.momNotes || <span className="faint">No additional notes.</span>}</div>
+            )}
+          </div>
 
-        {/* Recording Link & Attachments side by side */}
-        <div className="mom-media-grid">
-          <div className="mom-subpanel">
+          <div className="mo-block mom-bottom-card">
             <label htmlFor="mom-recording" className="mom-field-label">
               <Video size={14} aria-hidden /> Video Recording Link
             </label>
@@ -1079,7 +1080,7 @@ function MomSection({
             )}
           </div>
 
-          <div className="mom-subpanel">
+          <div className="mo-block mom-bottom-card">
             <div className="mom-subpanel-head">
               <span className="mom-field-label">
                 <Paperclip size={14} aria-hidden /> Attachments ({meeting.attachments.length})
@@ -1087,7 +1088,7 @@ function MomSection({
               <span className="spacer" />
               {canAttach && (
                 <label className={`btn btn-sm mom-secondary-btn no-print ${uploading ? 'disabled' : ''}`}>
-                  <Upload size={13} aria-hidden /> {uploading ? t('Uploading…') : 'Upload File'}
+                  <Upload size={13} aria-hidden /> {uploading ? t('Uploading…') : 'Upload'}
                   <input type="file" multiple className="mo-sr-file" disabled={uploading} onChange={(e) => { onUpload(e.target.files); e.target.value = '' }} />
                 </label>
               )}
