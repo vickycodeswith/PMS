@@ -179,8 +179,8 @@ pub async fn create(State(state): State<AppState>, CurrentUser(user): CurrentUse
     };
     tx.commit().await?;
     let expires_at = chrono::Utc::now() + chrono::Duration::hours(INVITE_HOURS as i64);
-    let mail_error =
-        (!emailed).then_some("e-mail isn't configured on this server; set TASKCRAFT_RESEND_API_KEY (or TASKCRAFT_SMTP_URL) and resend the invitation");
+    let mail_error = (!emailed)
+        .then_some("e-mail isn't configured on this server; set BREVO_API_KEY, TASKCRAFT_RESEND_API_KEY, or TASKCRAFT_SMTP_URL and resend the invitation");
     audit(&state, user.workspace_id, Some(user.id), "user.created", Some(email), json!({"role": role, "teamIds": team_ids, "emailed": emailed})).await;
     Ok((StatusCode::CREATED, Json(json!({"id": id, "status": "invited", "emailed": emailed, "expiresAt": expires_at, "mailError": mail_error}))))
 }
@@ -368,7 +368,9 @@ pub async fn reset_link(State(state): State<AppState>, CurrentUser(user): Curren
 
 async fn resend_invite_inner(state: &AppState, admin: &crate::auth::User, id: Uuid, name: &str, email: Option<&str>, role: &str) -> ApiResult<Json<Value>> {
     if !state.mailer.enabled() {
-        return Err(ApiError::bad("e-mail isn't configured on this server; set TASKCRAFT_RESEND_API_KEY (or TASKCRAFT_SMTP_URL) before sending invitations"));
+        return Err(ApiError::bad(
+            "e-mail isn't configured on this server; set BREVO_API_KEY, TASKCRAFT_RESEND_API_KEY, or TASKCRAFT_SMTP_URL before sending invitations",
+        ));
     }
     let to = email.map(str::trim).filter(|e| !e.is_empty()).ok_or_else(|| ApiError::bad("this account has no e-mail address"))?;
     let mut tx = state.db.begin().await?;

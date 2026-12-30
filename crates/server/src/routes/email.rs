@@ -196,7 +196,7 @@ pub async fn status(State(state): State<AppState>, CurrentUser(user): CurrentUse
 pub async fn test(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Json<Value>> {
     require_admin(&user)?;
     if !state.mailer.enabled() {
-        return Err(ApiError::bad("e-mail isn't configured: set TASKCRAFT_RESEND_API_KEY or TASKCRAFT_SMTP_URL"));
+        return Err(ApiError::bad("e-mail isn't configured: set BREVO_API_KEY, TASKCRAFT_RESEND_API_KEY, or TASKCRAFT_SMTP_URL"));
     }
     let to = user.email.clone().filter(|e| !e.is_empty()).ok_or_else(|| ApiError::bad("your account has no e-mail address"))?;
     let l = crate::i18n::of_user(&state.db, user.id).await;

@@ -383,24 +383,83 @@ async fn check_participant_conflicts(
     Ok(())
 }
 
+fn safe_meeting_url(base: &str, data: &Value) -> String {
+    let base = base.trim_end_matches('/');
+    if let Some(id) = data["meetingId"].as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()) {
+        return format!("{base}/meetings/{id}");
+    }
+    if let Some(path) = data["url"].as_str().map(str::trim)
+        && let Some(raw_id) = path.strip_prefix("/meetings/")
+        && let Ok(id) = Uuid::parse_str(raw_id)
+    {
+        return format!("{base}/meetings/{id}");
+    }
+    format!("{base}/meetings")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MuteDecision {
+    Notify,
+    SkipAll,
+    SkipEmail,
+}
+
+fn classify_mute_lookup<E>(result: Result<Option<bool>, E>) -> MuteDecision {
+    match result {
+        Ok(Some(false)) => MuteDecision::Notify,
+        Ok(Some(true)) => MuteDecision::SkipAll,
+        Ok(None) | Err(_) => MuteDecision::SkipEmail,
+    }
+}
+
 async fn notify_meeting_users(state: &AppState, workspace: Uuid, actor: Uuid, recipients: impl IntoIterator<Item = Uuid>, kind: &str, data: Value) {
     let mut seen = HashSet::new();
+    let should_email = state.mailer.enabled() && matches!(kind, "meeting_invited" | "meeting_updated" | "meeting_tagged");
+    let (actor_name, ws_name): (String, String) = if should_email {
+        let a = match sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id = $1").bind(actor).fetch_optional(&state.db).await {
+            Ok(Some(name)) if !name.trim().is_empty() => name,
+            Ok(_) => {
+                tracing::warn!(actor = %actor, workspace = %workspace, kind = %kind, "meeting notification actor name missing; using fallback");
+                "PMS".into()
+            }
+            Err(err) => {
+                tracing::warn!(actor = %actor, workspace = %workspace, kind = %kind, error = %err, "failed to look up meeting notification actor name");
+                "PMS".into()
+            }
+        };
+        let w = match sqlx::query_scalar::<_, String>("SELECT name FROM workspaces WHERE id = $1").bind(workspace).fetch_optional(&state.db).await {
+            Ok(Some(name)) if !name.trim().is_empty() => name,
+            Ok(_) => {
+                tracing::warn!(workspace = %workspace, kind = %kind, "meeting notification workspace name missing; using fallback");
+                "PMS".into()
+            }
+            Err(err) => {
+                tracing::warn!(workspace = %workspace, kind = %kind, error = %err, "failed to look up meeting notification workspace name");
+                "PMS".into()
+            }
+        };
+        (a, w)
+    } else {
+        (String::new(), String::new())
+    };
     for uid in recipients {
         if uid == actor || !seen.insert(uid) {
             continue;
         }
-        let muted: bool = sqlx::query_scalar("SELECT COALESCE((preferences->'muted') ? $2, false) FROM users WHERE id = $1 AND workspace_id = $3")
+        let mute_res = sqlx::query_scalar::<_, bool>("SELECT COALESCE((preferences->'muted') ? $2, false) FROM users WHERE id = $1 AND workspace_id = $3")
             .bind(uid)
             .bind(kind)
             .bind(workspace)
             .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        if muted {
-            continue;
+            .await;
+        if let Err(ref err) = mute_res {
+            tracing::warn!(user = %uid, workspace = %workspace, kind = %kind, error = %err, "failed to check meeting notification mute preference; skipping email");
         }
+        let allow_email = match classify_mute_lookup(mute_res) {
+            MuteDecision::Notify => true,
+            MuteDecision::SkipAll => continue,
+            MuteDecision::SkipEmail => false,
+        };
         let ok = sqlx::query("INSERT INTO notifications (id, user_id, issue_id, actor_id, kind, data, emailed_at) VALUES ($1, $2, NULL, $3, $4, $5, now())")
             .bind(new_id())
             .bind(uid)
@@ -414,6 +473,42 @@ async fn notify_meeting_users(state: &AppState, workspace: Uuid, actor: Uuid, re
             let mut e = crate::events::Event::new(workspace, "notification");
             e.user_id = Some(uid);
             crate::events::publish(state, e).await;
+
+            if should_email && allow_email {
+                let row: Option<(String, Option<String>, Option<String>, String)> =
+                    match sqlx::query_as("SELECT name, email, preferences->>'email', status FROM users WHERE id = $1 AND workspace_id = $2")
+                        .bind(uid)
+                        .bind(workspace)
+                        .fetch_optional(&state.db)
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(err) => {
+                            tracing::warn!(user = %uid, workspace = %workspace, kind = %kind, error = %err, "failed to look up meeting email recipient");
+                            None
+                        }
+                    };
+                if let Some((r_name, Some(r_email), pref_email, status)) = row
+                    && status == "active"
+                    && !r_email.trim().is_empty()
+                    && pref_email.as_deref() != Some("off")
+                {
+                    let title = data["title"].as_str().unwrap_or("Meeting");
+                    let date = data["date"].as_str().unwrap_or("");
+                    let start = data["startTime"].as_str().unwrap_or("");
+                    let end = data["endTime"].as_str().unwrap_or("");
+                    let room = data["roomNumber"].as_str();
+                    let org = data["organization"].as_str();
+                    let msg = data["message"].as_str();
+                    let full_url = safe_meeting_url(state.config.base(), &data);
+                    let (subject, text, html) =
+                        crate::mail::meeting_mail(kind, &r_name, &actor_name, &ws_name, title, date, start, end, room, org, msg, &full_url);
+                    let mail = crate::mail::Mail { to: r_email, subject, text, html, purpose: "notification" };
+                    if let Err(err) = crate::mail::queue(state, &mail).await {
+                        tracing::warn!(user = %uid, workspace = %workspace, kind = %kind, error = %err, "failed to queue meeting email");
+                    }
+                }
+            }
         }
     }
 }
@@ -3142,4 +3237,40 @@ pub async fn minutes_markdown(State(state): State<AppState>, CurrentUser(user): 
         body,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_meeting_urls_reject_untrusted_hosts() {
+        let id = Uuid::parse_str("01941234-5678-7abc-8def-123456789abc").unwrap();
+        let base = "https://pms.example.com/";
+        assert_eq!(safe_meeting_url(base, &json!({"meetingId": id.to_string()})), format!("https://pms.example.com/meetings/{id}"));
+        assert_eq!(
+            safe_meeting_url(base, &json!({"meetingId": id.to_string(), "url": "https://evil.example/phish"})),
+            format!("https://pms.example.com/meetings/{id}")
+        );
+        assert_eq!(safe_meeting_url(base, &json!({"url": format!("/meetings/{id}")})), format!("https://pms.example.com/meetings/{id}"));
+        for bad in [
+            json!({"url": "https://evil.example/meetings/123"}),
+            json!({"url": "//evil.example/meetings/123"}),
+            json!({"url": "@evil.example"}),
+            json!({"url": format!("/meetings/{id}?redirect=https://evil.example")}),
+            json!({"url": "/meetings/../admin"}),
+            json!({"meetingId": "not-a-uuid", "url": "https://evil.example"}),
+            json!({}),
+        ] {
+            assert_eq!(safe_meeting_url(base, &bad), "https://pms.example.com/meetings", "{bad}");
+        }
+    }
+
+    #[test]
+    fn mute_lookup_fails_closed_for_email() {
+        assert_eq!(classify_mute_lookup::<&str>(Ok(Some(false))), MuteDecision::Notify);
+        assert_eq!(classify_mute_lookup::<&str>(Ok(Some(true))), MuteDecision::SkipAll);
+        assert_eq!(classify_mute_lookup::<&str>(Ok(None)), MuteDecision::SkipEmail);
+        assert_eq!(classify_mute_lookup(Err("db timeout")), MuteDecision::SkipEmail);
+    }
 }
