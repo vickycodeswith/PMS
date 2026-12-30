@@ -1,8 +1,7 @@
 # PMS
 
 Self-hosted issue and project management with a **Rust backend**: boards and backlogs, sprints,
-timelines, an issue query language, reports computed from each issue's history, automation, and
-documentation next to the work through [WikiCraft](https://github.com/ortic/WikiCraft).
+timelines, an issue query language, reports computed from each issue's history, automation,
 
 One binary, PostgreSQL, optional S3. Built with the same stack as WikiCraft.
 
