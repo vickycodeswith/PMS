@@ -601,7 +601,7 @@ async fn brevo_http_api_user_and_meeting_invitations() {
     .await;
     let meeting_id = meeting["id"].as_str().unwrap();
     assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 1, "exactly one meeting invite email (deduped, organizer skipped)");
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = { mock.requests.lock().unwrap().clone() };
     let m_mail = reqs
         .iter()
         .find(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"] == "Meeting invitation: Brevo Kickoff")
@@ -610,7 +610,6 @@ async fn brevo_http_api_user_and_meeting_invitations() {
     assert!(m_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{m_text}");
     assert!(m_text.contains("Room: 101"), "{m_text}");
     assert!(m_mail.1["htmlContent"].as_str().unwrap().contains("Open meeting"));
-    drop(reqs);
 
     // meeting update emails active participants (not actor) and skips duplicates / email-off / muted / inactive
     let (email_off_user, email_off_id) = app.user(&owner, "Oscar Off", "oscar@example.com", "member").await;
@@ -644,7 +643,7 @@ async fn brevo_http_api_user_and_meeting_invitations() {
 
     let sent = taskcraft::mail::drain(&app.state).await.unwrap();
     // Bea gets meeting_updated (1); Tina gets meeting_tagged (1); Oscar (email=off), Mina (muted), Ian (deactivated), and owner (actor) get none!
-    let reqs = mock.requests.lock().unwrap();
+    let reqs = { mock.requests.lock().unwrap().clone() };
     let updated_to_bea =
         reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"] == "Meeting updated: Brevo Kickoff Updated").count();
     let tagged_to_tina =
@@ -665,7 +664,6 @@ async fn brevo_http_api_user_and_meeting_invitations() {
     assert!(upd_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{upd_text}");
     let tag_text = reqs.iter().find(|(_, b)| b["to"][0]["email"] == "tina@example.com" && b["subject"] == "Tagged in MoM: Brevo Kickoff Updated").unwrap().1["textContent"].as_str().unwrap();
     assert!(tag_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{tag_text}");
-    drop(reqs);
     let mina_notifs: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id = $1::uuid AND kind = 'meeting_tagged'")
         .bind(&muted_id)
         .fetch_one(&app.state.db)
