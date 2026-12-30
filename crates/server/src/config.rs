@@ -136,6 +136,26 @@ pub struct Config {
     #[command(flatten)]
     pub sso: crate::sso::SsoConfig,
 
+    /// Brevo Transactional Email API key (`xkeysib-…`). Sends outgoing e-mail over HTTPS
+    /// (`api.brevo.com/v3/smtp/email`, port 443), which works on hosts such as Render that block
+    /// outbound SMTP. Takes precedence over `TASKCRAFT_RESEND_API_KEY` and `TASKCRAFT_SMTP_URL`.
+    #[arg(long, env = "BREVO_API_KEY", hide_env_values = true)]
+    pub brevo_api_key: Option<String>,
+
+    /// Verified sender e-mail address for Brevo transactional emails. Falls back to the e-mail
+    /// inside `TASKCRAFT_MAIL_FROM` when unset.
+    #[arg(long, env = "BREVO_SENDER_EMAIL")]
+    pub brevo_sender_email: Option<String>,
+
+    /// Sender display name for Brevo transactional emails. Falls back to the display name inside
+    /// `TASKCRAFT_MAIL_FROM` or `PMS`.
+    #[arg(long, env = "BREVO_SENDER_NAME")]
+    pub brevo_sender_name: Option<String>,
+
+    /// Internal override for the Brevo API endpoint (used by mocked HTTP tests only).
+    #[arg(skip)]
+    pub brevo_api_url: Option<String>,
+
     /// Resend HTTP API key (`re_…`). Sends outgoing e-mail over HTTPS (`api.resend.com`, port
     /// 443), which works on hosts such as Render Free that block outbound SMTP. Takes precedence
     /// over `TASKCRAFT_SMTP_URL` when both are set. Reuses `TASKCRAFT_MAIL_FROM` as the sender.

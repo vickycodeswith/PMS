@@ -483,6 +483,195 @@ async fn resend_http_api_outbox_retries_and_invitations() {
     assert_eq!(status["sentLastDay"], 2, "{status}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn brevo_http_api_user_and_meeting_invitations() {
+    use axum::extract::State as AxumState;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::post as axum_post;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Clone, Default)]
+    struct MockBrevo {
+        fail: Arc<AtomicBool>,
+        requests: Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>,
+    }
+
+    async fn handle_smtp_email(
+        AxumState(mock): AxumState<MockBrevo>,
+        headers: HeaderMap,
+        Json(body): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        let key = headers.get("api-key").and_then(|v| v.to_str().ok()).map(String::from);
+        mock.requests.lock().unwrap().push((key, body));
+        if mock.fail.load(Ordering::SeqCst) {
+            return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"code": "too_many_requests", "message": "Rate limited (echo xkeysib_test_fake_brevo_key)"})));
+        }
+        (StatusCode::CREATED, Json(json!({"messageId": "<mock-brevo-01@company.test>"})))
+    }
+
+    let mock = MockBrevo::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route("/v3/smtp/email", axum_post(handle_smtp_email)).with_state(mock.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let fake_key = "xkeysib_test_fake_brevo_key";
+    let endpoint = format!("http://{addr}/v3/smtp/email");
+    let app = spawn_with(|c| {
+        c.brevo_api_key = Some(fake_key.into());
+        c.brevo_sender_email = Some("verified@company.test".into());
+        c.brevo_sender_name = Some("PMS Alerts".into());
+        c.brevo_api_url = Some(endpoint);
+        c.base_url = "https://pms.example.com".into();
+    })
+    .await;
+
+    let owner = app.setup(false).await;
+
+    // status reports Brevo transport and verified sender without exposing key
+    let status = get(&owner, app.url("/admin/mail")).await;
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["from"], "PMS Alerts <verified@company.test>");
+    assert!(status["server"].as_str().unwrap().starts_with("Brevo HTTP API ("), "{status}");
+    assert!(!status.to_string().contains(fake_key));
+
+    // admin test email sends through Brevo with api-key header
+    post(&owner, app.url("/admin/mail/test"), json!({})).await;
+    {
+        let reqs = mock.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].0.as_deref(), Some(fake_key));
+        assert_eq!(reqs[0].1["sender"], json!({"name": "PMS Alerts", "email": "verified@company.test"}));
+        assert_eq!(reqs[0].1["to"][0]["email"], "owner@example.com");
+        assert_eq!(reqs[0].1["subject"], "PMS test e-mail");
+        assert!(reqs[0].1["textContent"].as_str().unwrap().contains("E-mail from PMS works"));
+        assert!(reqs[0].1["htmlContent"].as_str().unwrap().contains("E-mail from PMS works"));
+    }
+
+    // user invitation email: queued, retried with redacted error, and link token activates user
+    let inv = post(&owner, app.url("/users"), json!({"name": "Bea Brevo", "email": "bea@example.com", "role": "member"})).await;
+    assert_eq!(inv["status"], "invited");
+    assert_eq!(inv["emailed"], true);
+    assert!(inv.get("inviteUrl").is_none() && inv.get("token").is_none(), "{inv}");
+
+    mock.fail.store(true, Ordering::SeqCst);
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 0);
+    let (sent_null, attempts, last_error): (bool, i32, String) =
+        sqlx::query_as("SELECT sent_at IS NULL, attempts, COALESCE(last_error, '') FROM mail_outbox WHERE to_address = 'bea@example.com'")
+            .fetch_one(&app.state.db)
+            .await
+            .unwrap();
+    assert!(sent_null && attempts == 1);
+    assert!(last_error.contains("Brevo HTTP 429") && last_error.contains("too_many_requests"), "{last_error}");
+    assert!(!last_error.contains(fake_key) && last_error.contains("[redacted]"), "{last_error}");
+
+    mock.fail.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE mail_outbox SET next_attempt_at = now() WHERE to_address = 'bea@example.com'").execute(&app.state.db).await.unwrap();
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 1);
+    let bea_mail = {
+        let reqs = mock.requests.lock().unwrap();
+        reqs.iter().find(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"].as_str().unwrap_or("").contains("invited")).unwrap().1.clone()
+    };
+    let invite_text = bea_mail["textContent"].as_str().unwrap();
+    let token = token_in(invite_text);
+    assert!(invite_text.starts_with("Hi Bea Brevo") && invite_text.contains("https://pms.example.com/welcome?token="));
+    assert_eq!(get(&client(), app.url(&format!("/auth/link?token={token}"))).await["kind"], "invite");
+    let bea = client();
+    post(&bea, app.url("/auth/link"), json!({"token": token, "password": "brevo-pass-1", "confirmPassword": "brevo-pass-1"})).await;
+    assert_eq!(get(&bea, app.url("/me")).await["user"]["status"], "active");
+
+    // meeting invitation email goes out via Brevo to invited participant (not organizer, no duplicate)
+    let bea_id = get(&bea, app.url("/me")).await["user"]["id"].as_str().unwrap().to_string();
+    let meeting = post(
+        &owner,
+        app.url("/meetings"),
+        json!({
+            "meetingType": "company",
+            "title": "Brevo Kickoff",
+            "description": "Verify transactional meeting emails",
+            "date": "2026-12-31",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "timeZone": "UTC",
+            "roomNumber": "101",
+            "participantIds": [bea_id, bea_id]
+        }),
+    )
+    .await;
+    let meeting_id = meeting["id"].as_str().unwrap();
+    assert_eq!(taskcraft::mail::drain(&app.state).await.unwrap(), 1, "exactly one meeting invite email (deduped, organizer skipped)");
+    let reqs = { mock.requests.lock().unwrap().clone() };
+    let m_mail = reqs
+        .iter()
+        .find(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"] == "Meeting invitation: Brevo Kickoff")
+        .expect("meeting invitation email sent via Brevo");
+    let m_text = m_mail.1["textContent"].as_str().unwrap();
+    assert!(m_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{m_text}");
+    assert!(m_text.contains("Room: 101"), "{m_text}");
+    assert!(m_mail.1["htmlContent"].as_str().unwrap().contains("Open meeting"));
+
+    // meeting update emails active participants (not actor) and skips duplicates / email-off / muted / inactive
+    let (email_off_user, email_off_id) = app.user(&owner, "Oscar Off", "oscar@example.com", "member").await;
+    let (_, muted_id) = app.user(&owner, "Mina Muted", "mina@example.com", "member").await;
+    let (_, inactive_id) = app.user(&owner, "Ian Inactive", "ian@example.com", "member").await;
+    let (_, tag_user_id) = app.user(&owner, "Tina Tagged", "tina@example.com", "member").await;
+    let owner_id = get(&owner, app.url("/me")).await["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(send(&email_off_user, Method::PUT, app.url("/me/preferences"), json!({"email": "off"})).await.0, 204);
+    sqlx::query("UPDATE users SET preferences = jsonb_set(COALESCE(preferences, '{}'::jsonb), '{muted}', '[\"meeting_tagged\"]'::jsonb) WHERE id = $1::uuid")
+        .bind(&muted_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET status = 'deactivated' WHERE id = $1::uuid").bind(&inactive_id).execute(&app.state.db).await.unwrap();
+
+    // Update meeting with actor + duplicate participant + email-off user + inactive user
+    send(
+        &owner,
+        Method::PATCH,
+        app.url(&format!("/meetings/{meeting_id}")),
+        json!({
+            "title": "Brevo Kickoff Updated",
+            "roomNumber": "202",
+            "participantIds": [owner_id, bea_id, bea_id, email_off_id, inactive_id]
+        }),
+    )
+    .await;
+    // Also tag Tina in MoM (plus duplicate + actor + email-off + muted)
+    post(&owner, app.url(&format!("/meetings/{meeting_id}/mom/members")), json!({"userIds": [owner_id, tag_user_id, tag_user_id, email_off_id, muted_id]}))
+        .await;
+
+    let sent = taskcraft::mail::drain(&app.state).await.unwrap();
+    // Bea gets meeting_updated (1); Tina gets meeting_tagged (1); Oscar (email=off), Mina (muted), Ian (deactivated), and owner (actor) get none!
+    let reqs = { mock.requests.lock().unwrap().clone() };
+    let updated_to_bea =
+        reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"] == "Meeting updated: Brevo Kickoff Updated").count();
+    let tagged_to_tina =
+        reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "tina@example.com" && b["subject"] == "Tagged in MoM: Brevo Kickoff Updated").count();
+    let any_to_owner_meeting =
+        reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "owner@example.com" && b["subject"].as_str().unwrap_or("").contains("Brevo Kickoff")).count();
+    let any_to_oscar = reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "oscar@example.com").count();
+    let any_to_mina = reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "mina@example.com").count();
+    let any_to_ian = reqs.iter().filter(|(_, b)| b["to"][0]["email"] == "ian@example.com").count();
+    assert_eq!(updated_to_bea, 1, "bea gets exactly 1 meeting_updated email (sent={sent})");
+    assert_eq!(tagged_to_tina, 1, "tina gets exactly 1 meeting_tagged email (sent={sent})");
+    assert_eq!(any_to_owner_meeting, 0, "organizer/actor must not receive self meeting email");
+    assert_eq!(any_to_oscar, 0, "user with email preference off must not receive meeting email");
+    assert_eq!(any_to_mina, 0, "user with meeting_tagged muted must not receive email");
+    assert_eq!(any_to_ian, 0, "deactivated user must not receive meeting email");
+    // Verify safe URL on updated & tagged emails
+    let upd_text = reqs.iter().find(|(_, b)| b["to"][0]["email"] == "bea@example.com" && b["subject"] == "Meeting updated: Brevo Kickoff Updated").unwrap().1["textContent"].as_str().unwrap();
+    assert!(upd_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{upd_text}");
+    let tag_text = reqs.iter().find(|(_, b)| b["to"][0]["email"] == "tina@example.com" && b["subject"] == "Tagged in MoM: Brevo Kickoff Updated").unwrap().1["textContent"].as_str().unwrap();
+    assert!(tag_text.contains(&format!("https://pms.example.com/meetings/{meeting_id}")), "{tag_text}");
+    let mina_notifs: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id = $1::uuid AND kind = 'meeting_tagged'")
+        .bind(&muted_id)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(mina_notifs, 0, "muted user must not receive in-app meeting_tagged notification");
+}
+
 async fn pending(app: &TestApp) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM notifications WHERE emailed_at IS NULL").fetch_one(&app.state.db).await.unwrap()
 }

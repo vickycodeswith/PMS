@@ -1,5 +1,5 @@
-//! Outgoing e-mail over Resend HTTP API (`TASKCRAFT_RESEND_API_KEY`) or SMTP (`TASKCRAFT_SMTP_URL`):
-//! invitations, password resets and notification e-mails.
+//! Outgoing e-mail over Brevo HTTPS API (`BREVO_API_KEY`), Resend HTTP API (`TASKCRAFT_RESEND_API_KEY`),
+//! or SMTP (`TASKCRAFT_SMTP_URL`): invitations, meeting invitations, password resets, and notifications.
 //!
 //! Mails go into the `mail_outbox` table and a worker on every replica sends them (rows are
 //! leased with `FOR UPDATE SKIP LOCKED`, failures retried with backoff), so a request never waits
@@ -85,6 +85,146 @@ pub fn parse_smtp_url(url: &str) -> Result<SmtpTarget, String> {
     // credentials are used only together (as the transport does)
     let user = (u.password().is_some() && !u.username().is_empty()).then(|| u.username().to_string());
     Ok(SmtpTarget { host: host.to_string(), port: u.port().unwrap_or(default_port), security, user })
+}
+
+/// Official Brevo v3 Transactional Email API endpoint.
+pub const BREVO_API_URL: &str = "https://api.brevo.com/v3/smtp/email";
+
+fn is_loopback_host(url: &reqwest::Url) -> bool {
+    let Some(h) = url.host_str() else { return false };
+    let bare = h.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(h);
+    bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_brevo_endpoint(endpoint: &str, allow_loopback_http: bool) -> anyhow::Result<(reqwest::Url, String)> {
+    let parsed = reqwest::Url::parse(endpoint.trim()).map_err(|e| anyhow::anyhow!("invalid Brevo API endpoint: {e}"))?;
+    let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or_else(|| anyhow::anyhow!("invalid Brevo API endpoint: missing host"))?.to_string();
+    match parsed.scheme() {
+        "https" => Ok((parsed, host)),
+        "http" if allow_loopback_http && is_loopback_host(&parsed) => Ok((parsed, host)),
+        "http" => Err(anyhow::anyhow!("invalid Brevo API endpoint scheme: http is not allowed; use https://")),
+        other => Err(anyhow::anyhow!("invalid Brevo API endpoint scheme: {other}; use https://")),
+    }
+}
+
+#[derive(Clone)]
+struct BrevoTransport {
+    client: reqwest::Client,
+    endpoint: String,
+    host: String,
+    api_key: String,
+}
+
+impl BrevoTransport {
+    /// Production constructor: strictly requires an `https://` endpoint.
+    fn new(api_key: &str, endpoint: &str) -> anyhow::Result<Self> {
+        Self::build(api_key, endpoint, false)
+    }
+
+    /// Internal constructor used solely by `Config.brevo_api_url` (`#[arg(skip)]`) for in-process
+    /// loopback mock servers (`http://127.0.0.1:...` or `http://[::1]:...`). Non-loopback HTTP is
+    /// still rejected.
+    fn new_for_loopback_override(api_key: &str, endpoint: &str) -> anyhow::Result<Self> {
+        Self::build(api_key, endpoint, true)
+    }
+
+    fn build(api_key: &str, endpoint: &str, allow_loopback_http: bool) -> anyhow::Result<Self> {
+        let key = api_key.trim();
+        if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(anyhow::anyhow!("invalid BREVO_API_KEY: must not contain whitespace or control characters"));
+        }
+        let (parsed, host) = validate_brevo_endpoint(endpoint, allow_loopback_http)?;
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("TaskCraft/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self { client, endpoint: parsed.to_string(), host, api_key: key.to_string() })
+    }
+
+    fn label(&self) -> String {
+        format!("Brevo HTTP API ({})", self.host)
+    }
+
+    fn sanitize(&self, raw: &str) -> String {
+        let scrubbed = raw.replace(&self.api_key, "[redacted]");
+        let one_line: String = scrubbed.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        excerpt(one_line.trim(), 300)
+    }
+
+    async fn send(&self, from: &Mailbox, to: &Mailbox, subject: &str, text: &str, html: Option<&str>, h: &Headers) -> anyhow::Result<()> {
+        let mut sender = serde_json::Map::new();
+        sender.insert("email".into(), Value::String(from.email.to_string()));
+        let sender_name = from.name.as_deref().map(header_text).filter(|n| !n.is_empty()).unwrap_or_else(|| "PMS".into());
+        sender.insert("name".into(), Value::String(sender_name));
+
+        let mut recipient = serde_json::Map::new();
+        recipient.insert("email".into(), Value::String(to.email.to_string()));
+        if let Some(name) = to.name.as_deref().map(header_text).filter(|n| !n.is_empty()) {
+            recipient.insert("name".into(), Value::String(name));
+        }
+
+        let mut payload = serde_json::Map::new();
+        payload.insert("sender".into(), Value::Object(sender));
+        payload.insert("to".into(), Value::Array(vec![Value::Object(recipient)]));
+        payload.insert("subject".into(), Value::String(header_text(subject)));
+        payload.insert("textContent".into(), Value::String(text.to_string()));
+        if let Some(html_body) = html {
+            payload.insert("htmlContent".into(), Value::String(html_body.to_string()));
+        }
+        if let Some(r) = h.reply_to.as_deref().and_then(|r| r.parse::<Mailbox>().ok()) {
+            let mut reply = serde_json::Map::new();
+            reply.insert("email".into(), Value::String(r.email.to_string()));
+            if let Some(name) = r.name.as_deref().map(header_text).filter(|n| !n.is_empty()) {
+                reply.insert("name".into(), Value::String(name));
+            }
+            payload.insert("replyTo".into(), Value::Object(reply));
+        }
+        let mut headers = serde_json::Map::new();
+        if let Some(id) = &h.message_id {
+            headers.insert("Message-ID".into(), Value::String(header_text(id)));
+        }
+        if let Some(id) = &h.in_reply_to {
+            headers.insert("In-Reply-To".into(), Value::String(header_text(id)));
+        }
+        if let Some(ids) = &h.references {
+            headers.insert("References".into(), Value::String(header_text(ids)));
+        }
+        if let Some(a) = &h.auto_submitted {
+            headers.insert("Auto-Submitted".into(), Value::String(header_text(a)));
+        }
+        if !headers.is_empty() {
+            payload.insert("headers".into(), Value::Object(headers));
+        }
+
+        let resp = self
+            .client
+            .post(&self.endpoint)
+            .header("api-key", &self.api_key)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .json(&Value::Object(payload))
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("Brevo request failed: {}", self.sanitize(&e.to_string())))?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let detail = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| {
+                let msg = v.get("message").and_then(|m| m.as_str()).map(str::trim).filter(|m| !m.is_empty())?;
+                let code = v.get("code").and_then(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty());
+                Some(match code {
+                    Some(c) => format!("{c}: {msg}"),
+                    None => msg.to_string(),
+                })
+            })
+            .unwrap_or_else(|| if body.trim().is_empty() { status.canonical_reason().unwrap_or("request rejected").to_string() } else { body });
+        Err(anyhow::anyhow!("Brevo HTTP {}: {}", status.as_u16(), self.sanitize(&detail)))
+    }
 }
 
 /// Official Resend HTTP API endpoint for sending e-mail.
@@ -185,6 +325,7 @@ impl ResendTransport {
 }
 
 enum MailTransport {
+    Brevo(BrevoTransport),
     Resend(ResendTransport),
     Smtp { transport: AsyncSmtpTransport<Tokio1Executor>, target: SmtpTarget },
 }
@@ -195,24 +336,43 @@ pub struct Mailer {
 }
 
 impl Mailer {
-    /// Without `TASKCRAFT_RESEND_API_KEY` or `TASKCRAFT_SMTP_URL` the mailer is disabled (nothing
-    /// is queued or sent). When both are set, Resend HTTP API takes precedence.
+    /// Without `BREVO_API_KEY`, `TASKCRAFT_RESEND_API_KEY`, or `TASKCRAFT_SMTP_URL` the mailer is
+    /// disabled (nothing is queued or sent). Precedence: Brevo → Resend → SMTP.
     pub fn new(config: &Config) -> anyhow::Result<Self> {
-        let from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_MAIL_FROM {:?}: {e}", config.mail_from))?;
+        let base_from: Mailbox = config.mail_from.parse().map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_MAIL_FROM {:?}: {e}", config.mail_from))?;
+        if let Some(key) = config.brevo_api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            let sender_email = match config.brevo_sender_email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                Some(raw) => raw.parse::<lettre::Address>().map_err(|e| anyhow::anyhow!("invalid BREVO_SENDER_EMAIL {raw:?}: {e}"))?,
+                None => base_from.email.clone(),
+            };
+            let sender_name = config
+                .brevo_sender_name
+                .as_deref()
+                .map(header_text)
+                .filter(|n| !n.is_empty())
+                .or_else(|| base_from.name.as_deref().map(header_text).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| "PMS".into());
+            let from = Mailbox::new(Some(sender_name), sender_email);
+            let brevo = match config.brevo_api_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+                Some(override_url) => BrevoTransport::new_for_loopback_override(key, override_url)?,
+                None => BrevoTransport::new(key, BREVO_API_URL)?,
+            };
+            return Ok(Self { transport: Some(MailTransport::Brevo(brevo)), from });
+        }
         if let Some(key) = config.resend_api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             let endpoint = config.resend_api_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).unwrap_or(RESEND_API_URL);
             let resend = ResendTransport::new(key, endpoint)?;
-            return Ok(Self { transport: Some(MailTransport::Resend(resend)), from });
+            return Ok(Self { transport: Some(MailTransport::Resend(resend)), from: base_from });
         }
         let Some(url) = config.smtp_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
-            return Ok(Self { transport: None, from });
+            return Ok(Self { transport: None, from: base_from });
         };
         let target = parse_smtp_url(url).map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?;
         let transport = AsyncSmtpTransport::<Tokio1Executor>::from_url(url)
             .map_err(|e| anyhow::anyhow!("invalid TASKCRAFT_SMTP_URL: {e}"))?
             .timeout(Some(Duration::from_secs(20)))
             .build();
-        Ok(Self { transport: Some(MailTransport::Smtp { transport, target }), from })
+        Ok(Self { transport: Some(MailTransport::Smtp { transport, target }), from: base_from })
     }
 
     pub fn enabled(&self) -> bool {
@@ -233,6 +393,7 @@ impl Mailer {
     /// Human-readable description of the active outgoing mail transport (never includes secrets).
     pub fn server(&self) -> Option<String> {
         match self.transport.as_ref() {
+            Some(MailTransport::Brevo(b)) => Some(b.label()),
             Some(MailTransport::Resend(r)) => Some(r.label()),
             Some(MailTransport::Smtp { target, .. }) => Some(target.to_string()),
             None => None,
@@ -267,13 +428,17 @@ impl Mailer {
 
     /// Sends right away, with threading and reply headers.
     pub async fn send_with(&self, to: &str, subject: &str, text: &str, html: Option<&str>, h: &Headers) -> anyhow::Result<()> {
-        let transport = self.transport.as_ref().ok_or_else(|| anyhow::anyhow!("e-mail is not configured (TASKCRAFT_RESEND_API_KEY or TASKCRAFT_SMTP_URL)"))?;
+        let transport = self
+            .transport
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("e-mail is not configured (BREVO_API_KEY, TASKCRAFT_RESEND_API_KEY, or TASKCRAFT_SMTP_URL)"))?;
         let to: Mailbox = to.parse().map_err(|e| anyhow::anyhow!("invalid recipient {to:?}: {e}"))?;
         let from = match h.from_name.as_deref().map(header_text).filter(|n| !n.is_empty()) {
             Some(name) => Mailbox::new(Some(name), self.from.email.clone()),
             None => self.from.clone(),
         };
         match transport {
+            MailTransport::Brevo(b) => b.send(&from, &to, subject, text, html, h).await,
             MailTransport::Resend(r) => r.send(&from, &to, subject, text, html, h).await,
             MailTransport::Smtp { transport, .. } => {
                 let mut builder = Message::builder().from(from).to(to).subject(header_text(subject));
@@ -751,6 +916,84 @@ pub fn reset_mail(l: &str, name: &str, email: &str, url: &str, by_admin: Option<
     (subject, text, html)
 }
 
+/// A responsive transactional e-mail for meeting invitations, updates, and MoM tagging:
+/// (subject, text, html).
+pub fn meeting_mail(
+    kind: &str,
+    recipient_name: &str,
+    organizer_name: &str,
+    workspace: &str,
+    meeting_title: &str,
+    date: &str,
+    start_time: &str,
+    end_time: &str,
+    room: Option<&str>,
+    organization: Option<&str>,
+    message: Option<&str>,
+    meeting_url: &str,
+) -> (String, String, String) {
+    let (heading, subject, intro) = match kind {
+        "meeting_updated" => ("Meeting updated", format!("Meeting updated: {meeting_title}"), format!("{organizer_name} updated a meeting in {workspace}.")),
+        "meeting_tagged" => (
+            "Tagged in Minutes of Meeting",
+            format!("Tagged in MoM: {meeting_title}"),
+            format!("{organizer_name} tagged you in the Minutes of Meeting (MoM) in {workspace}."),
+        ),
+        _ => ("Meeting invitation", format!("Meeting invitation: {meeting_title}"), format!("{organizer_name} invited you to a meeting in {workspace}.")),
+    };
+    let mut details_text = format!("Meeting: {meeting_title}\nDate: {date}\nTime: {start_time}–{end_time}");
+    let mut details_rows = format!(
+        "<tr><td style=\"padding:5px 12px 5px 0;color:#6b7280;font-size:13px;white-space:nowrap\">Meeting</td><td style=\"padding:5px 0;font-size:14px;font-weight:600\">{t}</td></tr>\
+         <tr><td style=\"padding:5px 12px 5px 0;color:#6b7280;font-size:13px;white-space:nowrap\">Date</td><td style=\"padding:5px 0;font-size:14px\">{d}</td></tr>\
+         <tr><td style=\"padding:5px 12px 5px 0;color:#6b7280;font-size:13px;white-space:nowrap\">Time</td><td style=\"padding:5px 0;font-size:14px\">{st}–{et}</td></tr>",
+        t = esc(meeting_title),
+        d = esc(date),
+        st = esc(start_time),
+        et = esc(end_time),
+    );
+    if let Some(org) = organization.filter(|s| !s.trim().is_empty()) {
+        details_text.push_str(&format!("\nOrganization: {org}"));
+        details_rows.push_str(&format!(
+            "<tr><td style=\"padding:5px 12px 5px 0;color:#6b7280;font-size:13px;white-space:nowrap\">Organization</td><td style=\"padding:5px 0;font-size:14px\">{o}</td></tr>",
+            o = esc(org),
+        ));
+    }
+    if let Some(r) = room.filter(|s| !s.trim().is_empty()) {
+        details_text.push_str(&format!("\nRoom: {r}"));
+        details_rows.push_str(&format!(
+            "<tr><td style=\"padding:5px 12px 5px 0;color:#6b7280;font-size:13px;white-space:nowrap\">Room</td><td style=\"padding:5px 0;font-size:14px\">{r}</td></tr>",
+            r = esc(r),
+        ));
+    }
+    let note_text = message.filter(|s| !s.trim().is_empty()).map(|m| format!("\n\nNote: {m}")).unwrap_or_default();
+    let note_html = message
+        .filter(|s| !s.trim().is_empty())
+        .map(|m| {
+            format!(
+                "<p style=\"margin:12px 0 0;padding:10px 12px;border-left:3px solid {ACCENT};background:#f5f6f8;color:#1f2328;font-size:14px\">{}</p>",
+                esc(m)
+            )
+        })
+        .unwrap_or_default();
+    let text = format!("Hi {recipient_name},\n\n{intro}\n\n{details_text}{note_text}\n\nOpen meeting:\n{meeting_url}\n\nSent from PMS ({workspace}).\n");
+    let body = format!(
+        "<h2 style=\"margin:0 0 12px;font-size:18px;color:#1f2328\">{h}</h2>\
+         <p style=\"margin:0 0 10px\">Hi {rn},</p>\
+         <p style=\"margin:0 0 14px\">{intro}</p>\
+         <table style=\"border-collapse:collapse;width:100%;margin:0 0 12px;background:#f8f9fb;border:1px solid #e3e5e8;border-radius:8px;padding:8px\">{details_rows}</table>\
+         {note_html}\
+         <p style=\"margin:22px 0 0\"><a href=\"{u}\" style=\"background:#16a879;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block\">Open meeting</a></p>\
+         <p style=\"color:#57606a;font-size:13px;margin:14px 0 0\">Or open this link:<br><a href=\"{u}\" style=\"color:{ACCENT};word-break:break-all\">{u}</a></p>",
+        h = esc(heading),
+        rn = esc(recipient_name),
+        intro = esc(&intro),
+        u = esc(meeting_url),
+    );
+    let footer = esc(&format!("You received this email because you are involved in this meeting on PMS ({workspace})."));
+    let html = layout(&subject, &body, &footer);
+    (subject, text, html)
+}
+
 /// Verifies the e-mail address of a new registration: (subject, text, html).
 pub fn verification_mail(l: &str, workspace: &str, name: &str, url: &str) -> (String, String, String) {
     let args = [("workspace", workspace), ("name", name)];
@@ -1017,6 +1260,105 @@ mod tests {
         assert!(!cleaned.contains("re_test_secret_123"));
         assert!(cleaned.contains("[redacted]"));
         assert!(!cleaned.contains('\n'));
+
+        // Brevo takes precedence over Resend and SMTP, uses BREVO_SENDER_EMAIL / BREVO_SENDER_NAME
+        config.brevo_api_key = Some("xkeysib_test_fake_key".into());
+        config.brevo_sender_email = Some("verified@company.test".into());
+        config.brevo_sender_name = Some("Acme PMS".into());
+        config.mail_from = "PMS <fallback@localhost>".into();
+        let m = Mailer::new(&config).unwrap();
+        assert!(m.enabled());
+        assert!(m.target().is_none());
+        assert_eq!(m.from_address(), "Acme PMS <verified@company.test>");
+        assert_eq!(m.server().as_deref(), Some("Brevo HTTP API (api.brevo.com)"));
+        // invalid Brevo key / sender email rejected
+        config.brevo_api_key = Some("xkeysib bad\nkey".into());
+        assert!(Mailer::new(&config).is_err());
+        config.brevo_api_key = Some("xkeysib_test_fake_key".into());
+        config.brevo_sender_email = Some("not-an-email".into());
+        assert!(Mailer::new(&config).is_err());
+        // Brevo key sanitization
+        let bt = BrevoTransport::new("xkeysib_secret_abc", BREVO_API_URL).unwrap();
+        let scrubbed = bt.sanitize("err\nxkeysib_secret_abc!");
+        assert!(!scrubbed.contains("xkeysib_secret_abc"));
+        assert!(scrubbed.contains("[redacted]"));
+        assert!(!scrubbed.contains('\n'));
+    }
+
+    #[test]
+    fn brevo_endpoint_requires_https_except_loopback_test_override() {
+        let key = "xkeysib_test_fake_key";
+        // Production constructor accepts HTTPS endpoints (including default endpoint)
+        assert_eq!(BREVO_API_URL, "https://api.brevo.com/v3/smtp/email");
+        assert!(BrevoTransport::new(key, BREVO_API_URL).is_ok());
+        assert!(BrevoTransport::new(key, "https://proxy.example.com/v3/smtp/email").is_ok());
+
+        // Production constructor rejects ALL HTTP endpoints (even loopback) and non-HTTP schemes
+        assert!(BrevoTransport::new(key, "http://api.brevo.com/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new(key, "http://127.0.0.1:8080/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new(key, "http://[::1]:8080/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new(key, "ftp://api.brevo.com/v3/smtp/email").is_err());
+        // Error messages must never expose the API key
+        let err = BrevoTransport::new(key, "http://api.brevo.com/v3/smtp/email").err().unwrap().to_string();
+        assert!(!err.contains(key));
+
+        // Test-only loopback override allows loopback HTTP IPs only
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://127.0.0.1:12345/v3/smtp/email").is_ok());
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://[::1]:12345/v3/smtp/email").is_ok());
+        assert!(BrevoTransport::new_for_loopback_override(key, "https://api.brevo.com/v3/smtp/email").is_ok());
+        // Non-loopback HTTP remains rejected even through the override path
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://api.brevo.com/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://10.0.0.5:8080/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://localhost/v3/smtp/email").is_err());
+        assert!(BrevoTransport::new_for_loopback_override(key, "http://127.0.0.1.evil.test/v3/smtp/email").is_err());
+
+        // `brevo_api_url` must not be exposed as a CLI flag or environment variable
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            config: Config,
+        }
+        let cmd = <Cli as clap::CommandFactory>::command();
+        for arg in cmd.get_arguments() {
+            let long = arg.get_long().unwrap_or("");
+            assert_ne!(long, "brevo-api-url", "brevo_api_url must not be a CLI flag");
+            let env_name = arg.get_env().and_then(|e| e.to_str()).unwrap_or("");
+            assert_ne!(env_name, "BREVO_API_URL", "brevo_api_url must not be an env var");
+            assert_ne!(env_name, "TASKCRAFT_BREVO_API_URL", "brevo_api_url must not be an env var");
+        }
+        assert!(<Cli as clap::Parser>::try_parse_from(["taskcraft", "--brevo-api-url", "http://127.0.0.1:9999"]).is_err());
+        let parsed = <Cli as clap::Parser>::try_parse_from(["taskcraft"]).unwrap();
+        assert!(parsed.config.brevo_api_url.is_none());
+    }
+
+    #[test]
+    fn meeting_email_templates() {
+        let (subj, text, html) = meeting_mail(
+            "meeting_invited",
+            "Max <Guest>",
+            "Olivia",
+            "Acme & Co",
+            "Q1 <Review>",
+            "2026-12-31",
+            "10:00",
+            "11:00",
+            Some("Room 204"),
+            Some("Northwind"),
+            Some("Bring slides & notes"),
+            "https://pms.test/meetings/123?a=1&b=2",
+        );
+        assert_eq!(subj, "Meeting invitation: Q1 <Review>");
+        assert!(text.contains("Olivia invited you to a meeting in Acme & Co."));
+        assert!(text.contains("Room: 204") || text.contains("Room: Room 204"));
+        assert!(text.contains("https://pms.test/meetings/123?a=1&b=2"));
+        assert!(html.contains("Q1 &lt;Review&gt;") && html.contains("Max &lt;Guest&gt;") && !html.contains("<Review>"));
+        assert!(html.contains("href=\"https://pms.test/meetings/123?a=1&amp;b=2\""));
+        let (u_subj, _, _) =
+            meeting_mail("meeting_updated", "Max", "Olivia", "Acme", "Sync", "2026-12-31", "10:00", "11:00", None, None, None, "https://pms.test/meetings/1");
+        assert_eq!(u_subj, "Meeting updated: Sync");
+        let (t_subj, _, _) =
+            meeting_mail("meeting_tagged", "Max", "Olivia", "Acme", "Sync", "2026-12-31", "10:00", "11:00", None, None, None, "https://pms.test/meetings/1");
+        assert_eq!(t_subj, "Tagged in MoM: Sync");
     }
 
     #[test]
