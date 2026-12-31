@@ -57,9 +57,9 @@ const EVENT_LABELS: Record<string, () => string> = {
   'attachment.deleted': () => t('Removed an attachment'),
   'mom.saved': () => 'Saved Minutes of Meeting (MoM)',
   'mom.members_tagged': () => 'Tagged members after the meeting',
-  'mom.contribution_added': () => 'Added a post-meeting contribution',
-  'mom.contribution_updated': () => 'Updated a post-meeting contribution',
-  'mom.contribution_deleted': () => 'Removed a post-meeting contribution',
+  'mom.contribution_added': () => 'Added a contribution',
+  'mom.contribution_updated': () => 'Updated a contribution',
+  'mom.contribution_deleted': () => 'Removed a contribution',
 }
 
 function eventLabel(action: string): string {
@@ -384,6 +384,7 @@ function TagMembersPopover({
 type ConfirmTarget =
   | { kind: 'meeting' }
   | { kind: 'attachment'; id: string; name: string }
+  | { kind: 'note'; id: string }
 
 export default function MeetingDetail() {
   const { id = '' } = useParams()
@@ -524,6 +525,16 @@ export default function MeetingDetail() {
     }
   }
 
+  const removeContribution = async (contribId: string) => {
+    try {
+      await api.del(`/meetings/${meeting.id}/contributions/${contribId}`)
+      refresh()
+      toast('Contribution removed')
+    } catch (e) {
+      toast((e as Error).message)
+    }
+  }
+
   const confirmAction = async () => {
     if (!confirming) return
     try {
@@ -532,6 +543,8 @@ export default function MeetingDetail() {
         qc.invalidateQueries({ queryKey: ['meetings'] })
         toast(t('Meeting deleted'))
         nav('/meetings')
+      } else if (confirming.kind === 'note') {
+        await removeContribution(confirming.id)
       } else {
         await removeAttachment(confirming.id)
       }
@@ -547,6 +560,8 @@ export default function MeetingDetail() {
         return t('Delete this meeting?')
       case 'attachment':
         return t('Remove attachment “{name}”?', { name: confirming.name })
+      case 'note':
+        return 'Delete this contribution?'
       default:
         return ''
     }
@@ -558,6 +573,8 @@ export default function MeetingDetail() {
         return <p>{t('This removes the meeting, its notebook, decisions, action items and attachments. The workspace audit log keeps a record. This cannot be undone.')}</p>
       case 'attachment':
         return <p>{t('The file is removed from this meeting.')}</p>
+      case 'note':
+        return <p>This contribution will be removed from the Minutes of Meeting (MoM).</p>
       default:
         return null
     }
@@ -711,6 +728,7 @@ export default function MeetingDetail() {
         onUpload={uploadAttachments}
         uploading={uploading}
         onRemoveAttachment={(attId, name) => setConfirming({ kind: 'attachment', id: attId, name })}
+        onRemoveNote={(noteId) => setConfirming({ kind: 'note', id: noteId })}
       />
 
       {/* 3. Participants */}
@@ -821,7 +839,13 @@ export default function MeetingDetail() {
         <Confirm
           title={confirmTitle}
           body={confirmBody}
-          confirmLabel={confirming.kind === 'meeting' ? t('Delete meeting') : t('Remove attachment')}
+          confirmLabel={
+            confirming.kind === 'meeting'
+              ? t('Delete meeting')
+              : confirming.kind === 'note'
+                ? 'Delete contribution'
+                : t('Remove attachment')
+          }
           danger
           onClose={() => setConfirming(null)}
           onConfirm={confirmAction}
@@ -837,17 +861,20 @@ function MomSection({
   onUpload,
   uploading,
   onRemoveAttachment,
+  onRemoveNote,
 }: {
   meeting: MeetingDetailData
   onRefresh: () => void
   onUpload: (files: FileList | null) => void
   uploading: boolean
   onRemoveAttachment: (id: string, name: string) => void
+  onRemoveNote: (id: string) => void
 }) {
   const toast = useToast()
   const people = usePeople()
   const canSaveMom = !!meeting.permissions.canSaveMom
   const canTagMembers = !!meeting.permissions.canTagMembers
+  const canContribute = !!meeting.permissions.canContribute
   const canAttach = meeting.permissions.canManageMinutes
 
   interface DraftRow {
@@ -869,30 +896,89 @@ function MomSection({
     }))
   }
 
-  const snapshot = (r: DraftRow[], n: string, rec: string) =>
+  const snapshot = (r: DraftRow[], rec: string) =>
     JSON.stringify({
       r: r.map((x) => ({ t: x.text.trim(), m: [...x.memberIds].sort() })),
-      n: n.trim(),
       rec: rec.trim(),
     })
 
   const [rows, setRows] = useState<DraftRow[]>(() => buildDrafts(meeting))
-  const [notes, setNotes] = useState(meeting.momNotes ?? '')
   const [recordingUrl, setRecordingUrl] = useState(meeting.recordingUrl ?? '')
   const [saving, setSaving] = useState(false)
   const [saveErr, setSaveErr] = useState('')
+  const [noteDraft, setNoteDraft] = useState('')
+  const [noteBusy, setNoteBusy] = useState(false)
+  const [noteErr, setNoteErr] = useState('')
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
+  const [editingNoteText, setEditingNoteText] = useState('')
+  const [editNoteBusy, setEditNoteBusy] = useState(false)
+  const [editNoteErr, setEditNoteErr] = useState('')
+
+  const contributions = meeting.contributions ?? []
+  const legacyNote = meeting.momNotes?.trim() ?? ''
+  const showLegacyNote = legacyNote.length > 0 && !contributions.some((c) => c.content.trim() === legacyNote)
+
+  const addContribution = async () => {
+    const content = noteDraft.trim()
+    if (!content || noteBusy) return
+    setNoteErr('')
+    setNoteBusy(true)
+    try {
+      await api.post(`/meetings/${meeting.id}/contributions`, { content, discussionId: null })
+      setNoteDraft('')
+      toast('Contribution added')
+      onRefresh()
+    } catch (err) {
+      setNoteErr((err as Error).message)
+    } finally {
+      setNoteBusy(false)
+    }
+  }
+
+  const startEditContribution = (contribId: string, content: string) => {
+    setEditingNoteId(contribId)
+    setEditingNoteText(content)
+    setEditNoteErr('')
+  }
+
+  const cancelEditContribution = () => {
+    setEditingNoteId(null)
+    setEditingNoteText('')
+    setEditNoteErr('')
+  }
+
+  const saveEditedContribution = async () => {
+    if (!editingNoteId || editNoteBusy) return
+    const content = editingNoteText.trim()
+    if (!content) {
+      setEditNoteErr('Contribution cannot be empty.')
+      return
+    }
+    setEditNoteErr('')
+    setEditNoteBusy(true)
+    try {
+      await api.patch(`/meetings/${meeting.id}/contributions/${editingNoteId}`, { content })
+      setEditingNoteId(null)
+      setEditingNoteText('')
+      toast('Contribution updated')
+      onRefresh()
+    } catch (err) {
+      setEditNoteErr((err as Error).message)
+    } finally {
+      setEditNoteBusy(false)
+    }
+  }
 
   useEffect(() => {
     setRows(buildDrafts(meeting))
-    setNotes(meeting.momNotes ?? '')
     setRecordingUrl(meeting.recordingUrl ?? '')
-  }, [meeting.id, meeting.momSavedAt, meeting.momNotes, meeting.recordingUrl, meeting.discussions.length])
+  }, [meeting.id, meeting.momSavedAt, meeting.recordingUrl, meeting.discussions.length])
 
   const savedBaseline = useMemo(
-    () => snapshot(buildDrafts(meeting), meeting.momNotes ?? '', meeting.recordingUrl ?? ''),
+    () => snapshot(buildDrafts(meeting), meeting.recordingUrl ?? ''),
     [meeting],
   )
-  const isDirty = canSaveMom && snapshot(rows, notes, recordingUrl) !== savedBaseline
+  const isDirty = canSaveMom && snapshot(rows, recordingUrl) !== savedBaseline
 
   useEffect(() => {
     if (!isDirty) return
@@ -934,7 +1020,6 @@ function MomSection({
     setSaving(true)
     try {
       await api.put(`/meetings/${meeting.id}/mom`, {
-        notes: notes.trim() || null,
         recordingUrl: trimmedRec || null,
         points: filled.map((r) => ({ id: r.id, text: r.text.trim(), memberIds: r.memberIds })),
       })
@@ -1040,19 +1125,126 @@ function MomSection({
 
         {/* Bottom 3 separate compact cards in one row on desktop */}
         <div className="mom-bottom-grid">
-          <div className="mo-block mom-bottom-card">
-            <label htmlFor="mom-notes" className="mom-field-label">Notes</label>
-            {canSaveMom ? (
-              <textarea
-                id="mom-notes"
-                className="input mom-notes-textarea"
-                rows={3}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Add any additional notes..."
-              />
+          <div className="mo-block mom-bottom-card mom-notes-card" aria-label="Contributions">
+            <div className="mom-subpanel-head">
+              <label htmlFor={canContribute ? 'mom-collab-note-input' : undefined} className="mom-field-label">
+                <NotebookPen size={14} aria-hidden /> Contributions {contributions.length > 0 && <span className="faint small">({contributions.length})</span>}
+              </label>
+            </div>
+
+            {showLegacyNote && (
+              <div className="mom-note-item mom-note-legacy">
+                <div className="mom-note-head">
+                  {meeting.momSavedBy && <Avatar name={meeting.momSavedBy.name} id={meeting.momSavedBy.id} size={18} decorative />}
+                  <span className="mom-note-author small">{meeting.momSavedBy?.name ?? 'Previous MoM note'}</span>
+                  {meeting.momSavedAt && <span className="faint small mom-note-time">{formatLocalDateTime(meeting.momSavedAt)}</span>}
+                </div>
+                <p className="mom-note-body mo-pre small">{legacyNote}</p>
+              </div>
+            )}
+
+            {contributions.length > 0 ? (
+              <ul className="mom-collab-list" aria-label="Contribution history">
+                {contributions.map((c) => {
+                  const isEditingThis = editingNoteId === c.id
+                  const isEdited = Boolean(c.updatedAt && c.createdAt && c.updatedAt !== c.createdAt)
+                  return (
+                    <li key={c.id} className="mom-note-item">
+                      <div className="mom-note-head">
+                        <Avatar name={c.author.name} id={c.author.id} size={18} decorative />
+                        <span className="mom-note-author small">{c.author.name}</span>
+                        <span className="faint small mom-note-time" title={isEdited ? `Edited ${formatLocalDateTime(c.updatedAt)}` : undefined}>
+                          {formatLocalDateTime(c.createdAt)}{isEdited ? ' · edited' : ''}
+                        </span>
+                        <span className="spacer" />
+                        {c.canEdit && !isEditingThis && (
+                          <span className="mom-note-actions no-print">
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-xs"
+                              title="Edit contribution"
+                              aria-label={`Edit contribution by ${c.author.name}`}
+                              onClick={() => startEditContribution(c.id, c.content)}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-xs"
+                              title="Delete contribution"
+                              aria-label={`Delete contribution by ${c.author.name}`}
+                              onClick={() => onRemoveNote(c.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                      {isEditingThis ? (
+                        <div className="mom-note-edit no-print">
+                          <textarea
+                            className="input mom-notes-textarea"
+                            rows={2}
+                            value={editingNoteText}
+                            onChange={(e) => setEditingNoteText(e.target.value)}
+                            aria-label="Edit contribution"
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                e.preventDefault()
+                                saveEditedContribution()
+                              }
+                            }}
+                          />
+                          {editNoteErr && <span className="error-text small" role="alert">{editNoteErr}</span>}
+                          <div className="mom-note-edit-actions">
+                            <button type="button" className="btn btn-sm" disabled={editNoteBusy} onClick={cancelEditContribution}>Cancel</button>
+                            <button type="button" className="btn btn-sm btn-primary" disabled={editNoteBusy || !editingNoteText.trim()} onClick={saveEditedContribution}>
+                              {editNoteBusy ? 'Saving…' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mom-note-body mo-pre small">{c.content}</p>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
             ) : (
-              <div className="mom-readonly-box mo-pre small">{meeting.momNotes || <span className="faint">No additional notes.</span>}</div>
+              !showLegacyNote && !canContribute && (
+                <div className="mom-readonly-box small"><span className="faint">No contributions yet.</span></div>
+              )
+            )}
+
+            {canContribute && (
+              <div className="mom-note-composer no-print">
+                <textarea
+                  id="mom-collab-note-input"
+                  className="input mom-notes-textarea"
+                  rows={2}
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder="Write your contribution..."
+                  aria-label="Add a contribution"
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault()
+                      addContribution()
+                    }
+                  }}
+                />
+                {noteErr && <span className="error-text small" role="alert">{noteErr}</span>}
+                <div className="mom-note-composer-foot">
+                  <button
+                    type="button"
+                    className="btn btn-sm mom-secondary-btn"
+                    disabled={noteBusy || !noteDraft.trim()}
+                    onClick={addContribution}
+                  >
+                    <Plus size={13} aria-hidden /> {noteBusy ? 'Adding…' : 'Add Contribution'}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
