@@ -22,7 +22,6 @@ import { SlaList } from './SlaBadges'
 import { ApprovalPanel } from './Approvals'
 import AgentRuns from './AgentRuns'
 import { TimerButton } from './Timer'
-import { useOrganizations } from '../pages/Organizations'
 import { resolutionLabel, resolutionsOf, useTransition } from './Transition'
 import {
   ComponentsPicker, CustomFieldValue, DateValue, LabelsEditor, NumberValue, ParentPicker, PersonPicker, PriorityPicker, SecurityPicker, SprintPicker, StatusPicker, TypePicker, VersionsPicker,
@@ -571,7 +570,12 @@ function SideField({ label, children, field, filled }: { label: string; children
 function RequesterField({ issueKey, requester, can }: { issueKey: string; requester: NonNullable<IssueDetail['requester']>; can: boolean }) {
   const qc = useQueryClient()
   const toast = useToast()
-  const orgs = useOrganizations(can)
+  const orgs = useQuery<{ id: string; name: string }[]>({
+    queryKey: ['organizations'],
+    queryFn: () => api.get<{ id: string; name: string }[]>('/organizations'),
+    staleTime: 60_000,
+    enabled: can,
+  })
   const source = requester.source ?? 'email'
   const how =
     source === 'form'
@@ -612,7 +616,6 @@ function RequesterField({ issueKey, requester, can }: { issueKey: string; reques
         ) : (
           <span>{requester.organization?.name ?? t('No organization')}</span>
         )}
-        {requester.organization && <Link to={`/organizations/${requester.organization.id}`} className="small">{t('Its requests')}</Link>}
         {requester.shared && <span className="badge" title={t('Its organization’s members follow it in their portal')}>{t('Shared')}</span>}
       </span>
     </SideField>

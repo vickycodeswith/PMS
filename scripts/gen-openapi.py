@@ -933,12 +933,24 @@ op("post", "/meetings/{id}/contributions", "createMeetingContribution", "Meeting
    req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
 
 op("patch", "/meetings/{id}/contributions/{contribution_id}", "updateMeetingContribution", "Meeting Minutes",
-   "Updates a post-meeting contribution (author, organizer or administrator only).",
+   "Updates a contribution (author only).",
    req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id"), "contribution_id": (uuid, "contribution id")})
 
 op("delete", "/meetings/{id}/contributions/{contribution_id}", "deleteMeetingContribution", "Meeting Minutes",
-   "Deletes a post-meeting contribution (author, organizer or administrator only).",
+   "Deletes a contribution (author only).",
    res=NO, pp={"id": (uuid, "meeting id"), "contribution_id": (uuid, "contribution id")})
+
+op("post", "/meetings/{id}/recording-links", "createMeetingRecordingLink", "Meeting Minutes",
+   "Adds an individual video recording link for an authorized active workspace member.",
+   req=body(anyobj), res=created(anyobj), pp={"id": (uuid, "meeting id")})
+
+op("patch", "/meetings/{id}/recording-links/{link_id}", "updateMeetingRecordingLink", "Meeting Minutes",
+   "Updates a video recording link (author only).",
+   req=body(anyobj), res=NO, pp={"id": (uuid, "meeting id"), "link_id": (uuid, "recording link id")})
+
+op("delete", "/meetings/{id}/recording-links/{link_id}", "deleteMeetingRecordingLink", "Meeting Minutes",
+   "Deletes a video recording link (author only).",
+   res=NO, pp={"id": (uuid, "meeting id"), "link_id": (uuid, "recording link id")})
 
 op("put", "/meetings/{id}/participants", "setParticipants", "Meeting Minutes",
    "Sets the meeting participant list while preserving existing attendance.",
@@ -3632,6 +3644,13 @@ op("delete", "/admin/workspace/logo", "deleteWorkspaceLogo", "Administration", "
    desc="Workspace admins, in the browser.", auth="session", res=NO)
 op("get", "/workspace/logo", "getWorkspaceLogo", "Administration", "The workspace's logo",
     desc="Anyone in the workspace (404 without one).", res=raw("image/png", "the image (or JPEG, GIF, WebP)"))
+op("put", "/admin/workspace/banner", "putWorkspaceBanner", "Administration", "Set the workspace's company banner",
+   desc="Workspace admins, in the browser. The image itself is the body: PNG, JPEG, GIF or WebP up to 2 MB (not SVG).", auth="session",
+   req=body(d(binary, "the image"), "image/png"), res=NO)
+op("delete", "/admin/workspace/banner", "deleteWorkspaceBanner", "Administration", "Remove the workspace's company banner",
+   desc="Workspace admins, in the browser.", auth="session", res=NO)
+op("get", "/workspace/banner", "getWorkspaceBanner", "Administration", "The workspace's company banner",
+   desc="Anyone in the workspace (404 without one).", res=raw("image/png", "the image (or JPEG, GIF, WebP)"))
 op("get", "/workspace/favicon", "getWorkspaceFavicon", "Administration", "The workspace's browser icon",
    desc="Public, including before sign-in. Without an uploaded logo, redirects to TaskCraft's default icon.", auth="public",
    res={**raw("image/png", "the image (or JPEG, GIF, WebP)"), **redirect("Default favicon", "307")})

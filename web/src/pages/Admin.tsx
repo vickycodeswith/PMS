@@ -129,6 +129,7 @@ function Overview({ me }: { me: Me }) {
       <WorkspaceForm key={JSON.stringify(me.workspace)} me={me} />
       <RetentionForm key={`r-${JSON.stringify(me.workspace?.retention ?? {})}`} me={me} />
       <UploadsForm key={`u-${JSON.stringify(me.workspace?.uploads ?? {})}`} me={me} />
+      <CompanyBrandingCard key={`b-${JSON.stringify(me.workspace?.branding ?? {})}`} me={me} />
       <LogoCard me={me} />
       <AnnouncementForm key={`a-${me.workspace?.announcement?.id ?? ''}`} me={me} />
       <FeaturesForm key={`f-${JSON.stringify(me.workspace?.features ?? {})}`} me={me} />
@@ -380,6 +381,152 @@ function WorkspaceForm({ me }: { me: Me }) {
   )
 }
 
+/** Workspace company branding shown in the header slot between Search and Create. */
+function CompanyBrandingCard({ me }: { me: Me }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const initialName = me.workspace?.branding?.companyName ?? ''
+  const initialMode: 'name' | 'banner' = me.workspace?.branding?.mode === 'banner' ? 'banner' : 'name'
+  const bannerUrl = me.workspace?.branding?.bannerUrl ?? null
+  const [companyName, setCompanyName] = useState(initialName)
+  const [mode, setMode] = useState<'name' | 'banner'>(initialMode)
+  const [busy, setBusy] = useState(false)
+  const [bannerBusy, setBannerBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [bannerErr, setBannerErr] = useState('')
+  const dirty = companyName.trim() !== initialName.trim() || mode !== initialMode
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr('')
+    try {
+      await api.put('/admin/workspace', {
+        branding: {
+          companyName: companyName.trim() || null,
+          mode,
+        },
+      })
+      await qc.invalidateQueries({ queryKey: ['me'] })
+      toast('Company branding saved')
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const uploadBanner = async (f: File | undefined) => {
+    if (!f) return
+    setBannerErr('')
+    if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
+      return setBannerErr(t('Choose a PNG, JPEG, GIF or WebP image.'))
+    }
+    if (f.size > 2 * 1024 * 1024) {
+      return setBannerErr('The banner image is 2 MB at most.')
+    }
+    setBannerBusy(true)
+    try {
+      const r = await fetch('/api/admin/workspace/banner', {
+        method: 'PUT',
+        headers: { 'x-taskcraft': '1', 'content-type': f.type },
+        body: f,
+      })
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.message ?? r.statusText)
+      await qc.invalidateQueries({ queryKey: ['me'] })
+      toast('Company banner uploaded')
+    } catch (e) {
+      setBannerErr((e as Error).message)
+    } finally {
+      setBannerBusy(false)
+    }
+  }
+
+  const removeBanner = async () => {
+    setBannerBusy(true)
+    setBannerErr('')
+    try {
+      await api.del('/admin/workspace/banner')
+      await qc.invalidateQueries({ queryKey: ['me'] })
+      toast('Company banner removed')
+    } catch (e) {
+      setBannerErr((e as Error).message)
+    } finally {
+      setBannerBusy(false)
+    }
+  }
+
+  return (
+    <form className="adm-card" onSubmit={save}>
+      <div className="adm-card-head">
+        <h2>Company branding</h2>
+        <p className="small muted">Displayed in the top navigation bar between Search and Create. Choose either your company name or a custom banner image.</p>
+      </div>
+      <div className="adm-card-body">
+        <div className="field">
+          <label htmlFor="adm-company-name">Company display name</label>
+          <input
+            id="adm-company-name"
+            className="input"
+            maxLength={120}
+            value={companyName}
+            onChange={(e) => setCompanyName(e.target.value)}
+            placeholder={me.workspace?.name || 'e.g. MAIIC Ultrasys Pvt. Ltd.'}
+          />
+          <span className="field-hint">Defaults to the workspace name when left blank.</span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="adm-branding-mode">Header display mode</label>
+          <select
+            id="adm-branding-mode"
+            className="select"
+            value={mode}
+            onChange={(e) => setMode(e.target.value === 'banner' ? 'banner' : 'name')}
+          >
+            <option value="name">Company name only</option>
+            <option value="banner">Custom banner image</option>
+          </select>
+        </div>
+
+        <div className="field">
+          <span className="small"><strong>Custom banner image</strong></span>
+          <div className="ws-banner-preview" aria-label="Banner preview">
+            {bannerUrl ? (
+              <img src={bannerUrl} alt={companyName.trim() || me.workspace?.name || 'Company banner'} />
+            ) : (
+              <span className="faint small">No banner uploaded (header falls back to company name)</span>
+            )}
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+            <label className={`btn btn-sm ${bannerBusy ? 'disabled' : ''}`}>
+              <Upload size={14} /> {bannerUrl ? 'Replace banner' : 'Upload banner'}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                className="sr-only"
+                disabled={bannerBusy}
+                onChange={(e) => { void uploadBanner(e.target.files?.[0]); e.target.value = '' }}
+              />
+            </label>
+            {bannerUrl && (
+              <button type="button" className="btn btn-sm btn-ghost" disabled={bannerBusy} onClick={removeBanner}>
+                <Trash size={14} /> Remove banner
+              </button>
+            )}
+          </div>
+          <span className="field-hint">PNG, JPEG, GIF or WebP, max 2 MB. Rendered at ~40–42px height preserving aspect ratio (object-fit: contain).</span>
+          {bannerErr && <span className="error-text small" role="alert">{bannerErr}</span>}
+        </div>
+      </div>
+      <div className="adm-card-foot">
+        {err && <span className="error-text adm-foot-msg" role="alert">{err}</span>}
+        <button type="submit" className="btn btn-primary" disabled={busy || !dirty}>{busy ? t('Saving…') : t('Save changes')}</button>
+      </div>
+    </form>
+  )
+}
+
 /** The organization's logo shown next to the organization name in the top bar (separate from PMS branding). */
 function LogoCard({ me }: { me: Me }) {
   const qc = useQueryClient()
@@ -418,7 +565,7 @@ function LogoCard({ me }: { me: Me }) {
     <div className="adm-card">
       <div className="adm-card-head">
         <h2>Organization logo</h2>
-        <p className="small muted">Shown next to your organization’s name in the top navigation. Does not replace the PMS application logo. PNG, JPEG, GIF or WebP, up to 512 KB.</p>
+        <p className="small muted">Used as the workspace favicon and browser icon, not beside the company name in the top navigation. Use Company branding above to customize the top bar. PNG, JPEG, GIF or WebP, up to 512 KB.</p>
       </div>
       <div className="adm-card-body adm-logo">
         <div className="org-logo-preview">

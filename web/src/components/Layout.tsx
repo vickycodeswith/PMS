@@ -84,7 +84,6 @@ export default function Layout() {
   }
   const isAdmin = user?.role === 'owner' || user?.role === 'admin'
   const timeTracking = useFeature('timeTracking')
-  const portal = useFeature('portal')
   const assetsOn = useFeature('assets')
   const testsOn = useFeature('tests')
   const starred = (projects.data ?? []).filter((p) => p.starred && !p.archivedAt)
@@ -118,9 +117,9 @@ export default function Layout() {
             </button>
           </div>
 
-          <WorkspaceOrgBadge
-            name={me.data?.workspace?.name ?? ''}
-            logo={me.data?.workspace?.logo ?? null}
+          <WorkspaceBrandingSlot
+            workspaceName={me.data?.workspace?.name ?? ''}
+            branding={me.data?.workspace?.branding}
           />
 
           <div className="topbar-actions">
@@ -171,7 +170,6 @@ export default function Layout() {
               <NavLink to="/meetings" className="nav-item"><NotebookPen size={16} /> <span className="nav-label">MoM</span></NavLink>
               <NavLink to="/people" className="nav-item"><Users size={16} /> <span className="nav-label">{t('People & teams')}</span></NavLink>
               {assetsOn && user?.role !== 'guest' && <NavLink to="/assets" className="nav-item"><Boxes size={16} /> <span className="nav-label">{t('Assets')}</span></NavLink>}
-              {(portal || timeTracking) && user?.role !== 'guest' && <NavLink to="/organizations" className="nav-item"><Building2 size={16} /> <span className="nav-label">{t('Organizations')}</span></NavLink>}
               {isAdmin && <NavLink to="/admin" className="nav-item"><Shield size={16} /> <span className="nav-label">{t('Administration')}</span></NavLink>}
             </>
           )}
@@ -220,21 +218,36 @@ export default function Layout() {
   )
 }
 
-function OrgBadgeIcon({ logo }: { logo?: string | null }) {
-  const [broken, setBroken] = useState<string | null>(null)
-  if (logo && broken !== logo) {
-    return <img className="org-switcher-logo" src={logo} alt="" onError={() => setBroken(logo)} />
-  }
-  return <Building2 size={15} aria-hidden />
-}
+function WorkspaceBrandingSlot({
+  workspaceName,
+  branding,
+}: {
+  workspaceName: string
+  branding?: { companyName: string | null; mode: 'name' | 'banner'; bannerUrl: string | null }
+}) {
+  const [brokenBanner, setBrokenBanner] = useState<string | null>(null)
+  const displayName = (branding?.companyName?.trim() || workspaceName || '').trim()
+  const bannerUrl = branding?.mode === 'banner' && branding.bannerUrl && brokenBanner !== branding.bannerUrl ? branding.bannerUrl : null
 
-function WorkspaceOrgBadge({ name, logo }: { name: string; logo: string | null }) {
-  if (!name) return null
+  if (bannerUrl) {
+    return (
+      <div className="ws-branding-slot ws-branding-banner" title={displayName || 'Company banner'}>
+        <img
+          className="ws-banner-img"
+          src={bannerUrl}
+          alt={displayName || 'Company banner'}
+          onError={() => setBrokenBanner(bannerUrl)}
+        />
+      </div>
+    )
+  }
+
+  if (!displayName) return null
   return (
-    <div className="org-switcher-btn org-switcher-static" title={`Organization: ${name}`}>
-      <OrgBadgeIcon logo={logo} />
-      <span className="sr-only">Organization: </span>
-      <span className="org-switcher-name">{name}</span>
+    <div className="ws-branding-slot ws-branding-name-box" title={`Organization: ${displayName}`}>
+      <Building2 size={15} aria-hidden className="ws-branding-icon" />
+      <span className="ws-branding-prefix">Organization:</span>
+      <span className="ws-branding-name">{displayName}</span>
     </div>
   )
 }
