@@ -311,14 +311,14 @@ label.btn { position: relative; cursor: pointer; }
 .mom-popover-field .select { width: 100%; }
 .mom-popover-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 
-/* bottom 3 separate equal-width compact cards spanning 100% of MoM width on desktop */
+/* bottom 3 separate equal-width, equal-height compact cards spanning 100% of MoM width on desktop */
 .mom-bottom-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   width: 100%;
   min-width: 0;
-  align-items: start;
+  align-items: stretch;
 }
 .mom-bottom-card {
   padding: 9px 10px;
@@ -326,11 +326,23 @@ label.btn { position: relative; cursor: pointer; }
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  height: 100%;
   overflow: hidden;
 }
 .mom-field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-soft); min-width: 0; white-space: nowrap; }
 .mom-field-label svg { color: var(--text-faint); flex: none; }
 .mom-notes-textarea { width: 100%; min-height: 48px; padding: 6px 8px; font-size: 12.5px; resize: vertical; background: var(--bg-input); }
+.mom-compact-input,
+textarea.input.mom-compact-textarea {
+  width: 100%;
+  height: 22px;
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 16px;
+  background: var(--bg-input);
+}
+textarea.input.mom-compact-textarea { resize: vertical; }
 .mom-readonly-box { padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-soft); color: var(--text); min-height: 36px; }
 .mom-collab-list {
   list-style: none;
@@ -361,6 +373,7 @@ label.btn { position: relative; cursor: pointer; }
 .mom-note-time { font-size: 11px; }
 .mom-note-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .mom-note-body { margin: 0; color: var(--text); line-height: 1.38; overflow-wrap: anywhere; }
+.mom-note-composer { margin-top: auto; }
 .mom-note-composer, .mom-note-edit { display: flex; flex-direction: column; gap: 4px; }
 .mom-note-composer .mom-notes-textarea, .mom-note-edit .mom-notes-textarea { min-height: 44px; }
 .mom-note-composer-foot, .mom-note-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
