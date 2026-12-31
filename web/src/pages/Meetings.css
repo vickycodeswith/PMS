@@ -329,6 +329,35 @@ label.btn { position: relative; cursor: pointer; }
 .mom-field-label svg { color: var(--text-faint); flex: none; }
 .mom-notes-textarea { width: 100%; min-height: 68px; padding: 7px 9px; font-size: 13px; resize: vertical; background: var(--bg-input); }
 .mom-readonly-box { padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-soft); color: var(--text); min-height: 44px; }
+.mom-collab-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.mom-note-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.mom-note-legacy { border-style: dashed; }
+.mom-note-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.mom-note-author { font-weight: 600; color: var(--text); }
+.mom-note-time { font-size: 11px; }
+.mom-note-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.mom-note-body { margin: 0; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; }
+.mom-note-composer, .mom-note-edit { display: flex; flex-direction: column; gap: 5px; }
+.mom-note-composer .mom-notes-textarea, .mom-note-edit .mom-notes-textarea { min-height: 52px; }
+.mom-note-composer-foot, .mom-note-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .mom-subpanel-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mom-recording-url { font-size: 12px; }
 .mom-files-list { display: flex; flex-wrap: wrap; gap: 5px; }

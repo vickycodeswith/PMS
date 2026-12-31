@@ -563,6 +563,15 @@ struct Access {
     policy: MeetingPolicy,
     can_manage: bool,
     can_minutes: bool,
+    can_contribute: bool,
+}
+
+fn can_user_contribute(role: &str, status: &str, has_meeting_access: bool) -> bool {
+    status == "active" && matches!(role, "owner" | "admin" | "member") && has_meeting_access
+}
+
+fn can_modify_contribution(can_contribute: bool, author_id: Uuid, user_id: Uuid) -> bool {
+    can_contribute && author_id == user_id
 }
 
 async fn meeting_access(state: &AppState, user: &User, id: Uuid) -> ApiResult<Access> {
@@ -597,7 +606,8 @@ async fn meeting_access(state: &AppState, user: &User, id: Uuid) -> ApiResult<Ac
     let can_manage = user.is_admin() || is_owner;
     let can_minutes =
         can_manage || (policy.allow_participant_minutes && participant && !user.is_guest() && (row.meeting_type == "company" || project_role >= Role::Viewer));
-    Ok(Access { row, participant, policy, can_manage, can_minutes })
+    let can_contribute = can_user_contribute(&user.role, &user.status, visible);
+    Ok(Access { row, participant, policy, can_manage, can_minutes, can_contribute })
 }
 
 fn meeting_time_fields(start_at: DateTime<Utc>, end_at: DateTime<Utc>, tz: Tz) -> (String, String, String, String, i64, i64) {
@@ -1860,8 +1870,9 @@ pub async fn tag_mom_members(
     Ok(Json(detail_json(&state, &user, &access).await?))
 }
 
-/// `POST /meetings/{id}/contributions` — lets involved members append their own post-meeting
-/// updates without modifying the organizer's original MoM content.
+/// `POST /meetings/{id}/contributions` — lets authorized active workspace members (Owner, Admin,
+/// Member with access to the meeting) append their own independent contribution without overwriting
+/// anyone else's content.
 pub async fn create_contribution(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
@@ -1869,8 +1880,8 @@ pub async fn create_contribution(
     Json(req): Json<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let access = meeting_access(&state, &user, id).await?;
-    if !access.participant && !access.can_manage {
-        return Err(ApiError::Denied("only involved meeting members can add contributions".into()));
+    if !access.can_contribute {
+        return Err(ApiError::Denied("only active workspace members with access to this meeting can add contributions".into()));
     }
     let content = req.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("content is required"))?;
     if content.chars().count() > 5000 {
@@ -1883,14 +1894,33 @@ pub async fn create_contribution(
         return Err(ApiError::bad("the discussion point doesn't belong to this meeting"));
     }
     let cid = new_id();
+    let mut tx = state.db.begin().await?;
+    // FOR SHARE ensures the meeting still exists without serializing concurrent contributions.
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM meetings WHERE id = $1 AND workspace_id = $2 FOR SHARE")
+        .bind(id)
+        .bind(user.workspace_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound("meeting"));
+    }
     sqlx::query("INSERT INTO meeting_contributions (id, meeting_id, discussion_id, author_id, content) VALUES ($1, $2, $3, $4, $5)")
         .bind(cid)
         .bind(id)
         .bind(discussion_id)
         .bind(user.id)
         .bind(content)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.contribution_added")
+        .bind(json!({"contributionId": cid, "discussionId": discussion_id}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     let mut recipients: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM meeting_participants WHERE meeting_id = $1").bind(id).fetch_all(&state.db).await?;
     if let Some(oid) = access.row.organizer_id {
@@ -1910,11 +1940,10 @@ pub async fn create_contribution(
     )
     .await;
     notify_meeting_users(&state, user.workspace_id, user.id, recipients, "mom_contribution", payload).await;
-    record_event(&state, id, Some(user.id), "mom.contribution_added", json!({"contributionId": cid, "discussionId": discussion_id})).await;
     Ok((StatusCode::CREATED, Json(json!({"id": cid}))))
 }
 
-/// `PATCH /meetings/{id}/contributions/{cid}` — author, organizer or admin only.
+/// `PATCH /meetings/{id}/contributions/{cid}` — contribution author only.
 pub async fn update_contribution(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
@@ -1922,43 +1951,61 @@ pub async fn update_contribution(
     Json(req): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let access = meeting_access(&state, &user, id).await?;
-    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2")
-        .bind(cid)
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await?;
-    let author_id = author_id.ok_or(ApiError::NotFound("contribution"))?;
-    if author_id != user.id && !access.can_manage {
-        return Err(ApiError::Denied("you can only edit your own contributions".into()));
-    }
     let content = req.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("content is required"))?;
     if content.chars().count() > 5000 {
         return Err(ApiError::bad("a contribution is 5000 characters at most"));
+    }
+    let mut tx = state.db.begin().await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2 FOR UPDATE")
+        .bind(cid)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let author_id = author_id.ok_or(ApiError::NotFound("contribution"))?;
+    if !can_modify_contribution(access.can_contribute, author_id, user.id) {
+        return Err(ApiError::Denied("you can only edit your own contributions".into()));
     }
     sqlx::query("UPDATE meeting_contributions SET content = $3, updated_at = now() WHERE id = $1 AND meeting_id = $2")
         .bind(cid)
         .bind(id)
         .bind(content)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    record_event(&state, id, Some(user.id), "mom.contribution_updated", json!({"contributionId": cid})).await;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.contribution_updated")
+        .bind(json!({"contributionId": cid}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /meetings/{id}/contributions/{cid}` — author, organizer or admin only.
+/// `DELETE /meetings/{id}/contributions/{cid}` — contribution author only.
 pub async fn delete_contribution(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path((id, cid)): Path<(Uuid, Uuid)>) -> ApiResult<StatusCode> {
     let access = meeting_access(&state, &user, id).await?;
-    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2")
+    let mut tx = state.db.begin().await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_contributions WHERE id = $1 AND meeting_id = $2 FOR UPDATE")
         .bind(cid)
         .bind(id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *tx)
         .await?;
     let author_id = author_id.ok_or(ApiError::NotFound("contribution"))?;
-    if author_id != user.id && !access.can_manage {
+    if !can_modify_contribution(access.can_contribute, author_id, user.id) {
         return Err(ApiError::Denied("you can only delete your own contributions".into()));
     }
-    sqlx::query("DELETE FROM meeting_contributions WHERE id = $1 AND meeting_id = $2").bind(cid).bind(id).execute(&state.db).await?;
-    record_event(&state, id, Some(user.id), "mom.contribution_deleted", json!({"contributionId": cid})).await;
+    sqlx::query("DELETE FROM meeting_contributions WHERE id = $1 AND meeting_id = $2").bind(cid).bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.contribution_deleted")
+        .bind(json!({"contributionId": cid}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -2834,7 +2881,7 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
            FROM meeting_contributions c
            JOIN users u ON u.id = c.author_id
            LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
-          WHERE c.meeting_id = $1 ORDER BY c.created_at ASC",
+          WHERE c.meeting_id = $1 ORDER BY c.created_at ASC, c.id ASC",
     )
     .bind(row.id)
     .fetch_all(&state.db)
@@ -3010,7 +3057,7 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
                 "id": c.id, "discussionId": c.discussion_id, "content": c.content,
                 "author": { "id": c.author_id, "name": c.author_name, "department": c.author_department },
                 "createdAt": c.created_at, "updatedAt": c.updated_at,
-                "canEdit": c.author_id == user.id || access.can_manage,
+                "canEdit": can_modify_contribution(access.can_contribute, c.author_id, user.id),
             })
         })
         .collect();
@@ -3104,7 +3151,7 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
             "canManageMinutes": access.can_minutes,
             "canSaveMom": access.can_manage,
             "canTagMembers": access.can_manage,
-            "canContribute": access.participant || access.can_manage,
+            "canContribute": access.can_contribute,
             "canDelete": access.can_manage,
             "canUpdateOwnAttendance": access.participant,
             "isParticipant": access.participant,
@@ -3272,5 +3319,24 @@ mod tests {
         assert_eq!(classify_mute_lookup::<&str>(Ok(Some(true))), MuteDecision::SkipAll);
         assert_eq!(classify_mute_lookup::<&str>(Ok(None)), MuteDecision::SkipEmail);
         assert_eq!(classify_mute_lookup(Err("db timeout")), MuteDecision::SkipEmail);
+    }
+
+    #[test]
+    fn contribution_permissions_by_role_and_status() {
+        assert!(can_user_contribute("owner", "active", true));
+        assert!(can_user_contribute("admin", "active", true));
+        assert!(can_user_contribute("member", "active", true));
+        assert!(!can_user_contribute("guest", "active", true));
+        assert!(!can_user_contribute("member", "active", false));
+        assert!(!can_user_contribute("admin", "active", false));
+        assert!(!can_user_contribute("member", "deactivated", true));
+        assert!(!can_user_contribute("owner", "invited", true));
+        assert!(!can_user_contribute("unknown", "active", true));
+
+        let author = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        assert!(can_modify_contribution(true, author, author));
+        assert!(!can_modify_contribution(true, author, other));
+        assert!(!can_modify_contribution(false, author, author));
     }
 }

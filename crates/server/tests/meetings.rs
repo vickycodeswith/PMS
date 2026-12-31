@@ -266,3 +266,326 @@ async fn meeting_lifecycle_availability_mom_tagging_contributions_and_org_isolat
     let (s, _) = send(&guest, Method::GET, app.url(&format!("/meetings/{m1_id}")), Value::Null).await;
     assert_eq!(s, 404);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collaborative_mom_notes_permissions_and_persistence() {
+    let app = spawn().await;
+    let owner = app.setup(false).await;
+    let (admin, _) = app.user(&owner, "Ada Admin", "ada@acme.test", "admin").await;
+    let (alice, alice_id) = app.user(&owner, "Alice Member", "alice@acme.test", "member").await;
+    let (bob, _bob_id) = app.user(&owner, "Bob Bystander", "bob@acme.test", "member").await;
+    let (guest, guest_id) = app.user(&owner, "Gary Guest", "gary@acme.test", "guest").await;
+
+    // 1. Company meeting with Alice and Gary (Guest) invited; Bob is an active Member not in participants.
+    let (s, m) = send(
+        &owner,
+        Method::POST,
+        app.url("/meetings"),
+        json!({
+            "title": "All-Hands Sync",
+            "meetingType": "company",
+            "date": "2026-07-01",
+            "startTime": "09:00",
+            "endTime": "10:00",
+            "participantIds": [alice_id, guest_id],
+        }),
+    )
+    .await;
+    assert_eq!(s, 201, "{m}");
+    let mid = m["id"].as_str().unwrap();
+
+    // Check reported permissions per role
+    assert_eq!(get(&owner, app.url(&format!("/meetings/{mid}"))).await["permissions"]["canContribute"], true);
+    assert_eq!(get(&admin, app.url(&format!("/meetings/{mid}"))).await["permissions"]["canContribute"], true);
+    assert_eq!(get(&alice, app.url(&format!("/meetings/{mid}"))).await["permissions"]["canContribute"], true);
+    assert_eq!(get(&bob, app.url(&format!("/meetings/{mid}"))).await["permissions"]["canContribute"], true);
+    assert_eq!(get(&guest, app.url(&format!("/meetings/{mid}"))).await["permissions"]["canContribute"], false);
+
+    // 2. Owner, Admin, participating Member (Alice), and non-participating Member with access (Bob) all add notes.
+    let (s, c_owner) = send(&owner, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Owner summary note."})).await;
+    assert_eq!(s, 201, "{c_owner}");
+    let owner_cid = c_owner["id"].as_str().unwrap();
+
+    let (s, c_admin) = send(&admin, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Admin follow-up note."})).await;
+    assert_eq!(s, 201, "{c_admin}");
+    let admin_cid = c_admin["id"].as_str().unwrap();
+
+    let (s, c_alice) = send(&alice, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Alice action note."})).await;
+    assert_eq!(s, 201, "{c_alice}");
+    let alice_cid = c_alice["id"].as_str().unwrap();
+
+    let (s, c_bob) = send(&bob, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Bob feedback note."})).await;
+    assert_eq!(s, 201, "{c_bob}");
+    let bob_cid = c_bob["id"].as_str().unwrap();
+
+    // 3. Guest (even though invited as participant) cannot add, edit, or delete notes.
+    let (s, _) = send(&guest, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Guest note"})).await;
+    assert_eq!(s, 403, "guest must not add MoM notes");
+    let (s, _) = send(&guest, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{alice_cid}")), json!({"content": "Guest edit"})).await;
+    assert_eq!(s, 403, "guest must not edit MoM notes");
+    let (s, _) = send(&guest, Method::DELETE, app.url(&format!("/meetings/{mid}/contributions/{alice_cid}")), Value::Null).await;
+    assert_eq!(s, 403, "guest must not delete MoM notes");
+
+    // 4. Members can edit their own notes, cannot overwrite organizer's main MoM or other members' notes.
+    let (s, _) = send(&alice, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{alice_cid}")), json!({"content": "Alice updated note."})).await;
+    assert_eq!(s, 204);
+    let (s, _) = send(&alice, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{bob_cid}")), json!({"content": "Hijack"})).await;
+    assert_eq!(s, 403);
+    let (s, _) = send(&alice, Method::DELETE, app.url(&format!("/meetings/{mid}/contributions/{owner_cid}")), Value::Null).await;
+    assert_eq!(s, 403);
+    let (s, _) =
+        send(&alice, Method::PUT, app.url(&format!("/meetings/{mid}/mom")), json!({"notes": "Overwrite", "points": [{"text": "P1", "memberIds": []}]})).await;
+    assert_eq!(s, 403);
+
+    // 5. Strict author-only edit/delete: Admin and Owner cannot edit or delete another member's contribution by default.
+    let (s, _) = send(&admin, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{admin_cid}")), json!({"content": "Admin edited note."})).await;
+    assert_eq!(s, 204);
+    let (s, _) = send(&admin, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{bob_cid}")), json!({"content": "Admin hijack"})).await;
+    assert_eq!(s, 403, "admin must not edit another user's contribution");
+    let (s, _) = send(&admin, Method::DELETE, app.url(&format!("/meetings/{mid}/contributions/{bob_cid}")), Value::Null).await;
+    assert_eq!(s, 403, "admin must not delete another user's contribution");
+    let (s, _) = send(&owner, Method::PATCH, app.url(&format!("/meetings/{mid}/contributions/{bob_cid}")), json!({"content": "Owner hijack"})).await;
+    assert_eq!(s, 403, "owner must not edit another user's contribution");
+    let (s, _) = send(&owner, Method::DELETE, app.url(&format!("/meetings/{mid}/contributions/{bob_cid}")), Value::Null).await;
+    assert_eq!(s, 403, "owner must not delete another user's contribution");
+
+    // Verify canEdit flag reflects strict author-only permissions for Admin.
+    let admin_view = get(&admin, app.url(&format!("/meetings/{mid}"))).await;
+    let admin_contribs = admin_view["contributions"].as_array().unwrap();
+    assert_eq!(admin_contribs.iter().find(|c| c["id"] == admin_cid).unwrap()["canEdit"], true);
+    assert_eq!(admin_contribs.iter().find(|c| c["id"] == bob_cid).unwrap()["canEdit"], false);
+
+    // Author can delete their own contribution.
+    let (s, c_temp) = send(&bob, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Temp note."})).await;
+    assert_eq!(s, 201);
+    let temp_cid = c_temp["id"].as_str().unwrap();
+    let (s, _) = send(&bob, Method::DELETE, app.url(&format!("/meetings/{mid}/contributions/{temp_cid}")), Value::Null).await;
+    assert_eq!(s, 204);
+
+    // 6. Concurrent contributions from multiple users persist without data loss.
+    let (r1, r2, r3, r4) = tokio::join!(
+        send(&owner, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Concurrent owner note."})),
+        send(&admin, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Concurrent admin note."})),
+        send(&alice, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Concurrent alice note."})),
+        send(&bob, Method::POST, app.url(&format!("/meetings/{mid}/contributions")), json!({"content": "Concurrent bob note."})),
+    );
+    assert_eq!(r1.0, 201);
+    assert_eq!(r2.0, 201);
+    assert_eq!(r3.0, 201);
+    assert_eq!(r4.0, 201);
+
+    // 7. All contributions persist together without overwriting each other and appear in Markdown export.
+    let detail = get(&bob, app.url(&format!("/meetings/{mid}"))).await;
+    let notes: Vec<&str> = detail["contributions"].as_array().unwrap().iter().filter_map(|c| c["content"].as_str()).collect();
+    assert_eq!(notes.len(), 8, "{notes:?}");
+    for expected in [
+        "Owner summary note.",
+        "Admin edited note.",
+        "Alice updated note.",
+        "Bob feedback note.",
+        "Concurrent owner note.",
+        "Concurrent admin note.",
+        "Concurrent alice note.",
+        "Concurrent bob note.",
+    ] {
+        assert!(notes.contains(&expected), "missing contribution: {expected}");
+    }
+
+    let md = alice.get(app.url(&format!("/meetings/{mid}/minutes.md"))).send().await.unwrap().text().await.unwrap();
+    assert!(
+        md.contains("Owner summary note.")
+            && md.contains("Admin edited note.")
+            && md.contains("Alice updated note.")
+            && md.contains("Bob feedback note.")
+            && md.contains("Concurrent bob note.")
+    );
+
+    // 8. Legacy mom_notes is preserved when PUT /meetings/{id}/mom omits `notes`.
+    let (s, saved) = send(
+        &owner,
+        Method::PUT,
+        app.url(&format!("/meetings/{mid}/mom")),
+        json!({"notes": "Legacy summary preserved.", "points": [{"text": "Initial point", "memberIds": []}]}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(saved["momNotes"], "Legacy summary preserved.");
+    let (s, saved2) =
+        send(&owner, Method::PUT, app.url(&format!("/meetings/{mid}/mom")), json!({"points": [{"text": "Updated point", "memberIds": []}]})).await;
+    assert_eq!(s, 200);
+    assert_eq!(saved2["momNotes"], "Legacy summary preserved.");
+
+    // 9. Project meeting visibility: member without access to a private project gets 404 on GET and POST notes.
+    let proj = post(&owner, app.url("/projects"), json!({"name": "Secret Proj", "key": "SEC"})).await;
+    let proj_id = proj["id"].as_str().unwrap();
+    let (s, _) = send(&owner, Method::PATCH, app.url("/projects/SEC"), json!({"defaultRole": "none"})).await;
+    assert_eq!(s, 200);
+    let (s, pm) = send(
+        &owner,
+        Method::POST,
+        app.url("/meetings"),
+        json!({
+            "title": "Secret Review",
+            "meetingType": "project",
+            "projectId": proj_id,
+            "date": "2026-07-02",
+            "startTime": "11:00",
+            "endTime": "12:00",
+            "participantIds": [],
+        }),
+    )
+    .await;
+    assert_eq!(s, 201, "{pm}");
+    let pmid = pm["id"].as_str().unwrap();
+    assert_eq!(send(&bob, Method::GET, app.url(&format!("/meetings/{pmid}")), Value::Null).await.0, 404);
+    assert_eq!(send(&bob, Method::POST, app.url(&format!("/meetings/{pmid}/contributions")), json!({"content": "Sneak"})).await.0, 404);
+
+    // Grant Alice Viewer access to the private project -> she can view and add a note without being in participantIds.
+    let (s, _) = send(&owner, Method::PUT, app.url("/projects/SEC/members"), json!([{"subjectType": "user", "subjectId": alice_id, "role": "viewer"}])).await;
+    assert_eq!(s, 204, "unexpected status adding viewer: {s}");
+    assert_eq!(get(&alice, app.url(&format!("/meetings/{pmid}"))).await["permissions"]["canContribute"], true);
+    let (s, _) = send(&alice, Method::POST, app.url(&format!("/meetings/{pmid}/contributions")), json!({"content": "Viewer member note."})).await;
+    assert_eq!(s, 201);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_0052_backfills_legacy_mom_notes_safely_and_idempotently() {
+    let app = spawn().await;
+    let owner = app.setup(false).await;
+    let (_, alice_id) = app.user(&owner, "Alice Legacy", "alice-leg@acme.test", "member").await;
+    let (_, bob_id) = app.user(&owner, "Bob Organizer", "bob-leg@acme.test", "member").await;
+    let owner_id = get(&owner, app.url("/me")).await["user"]["id"].as_str().unwrap().to_string();
+
+    let migration_sql = include_str!("../migrations/0052_migrate_mom_notes_to_contributions.sql");
+
+    let mk = |title: &str, date: &str| {
+        json!({
+            "title": title,
+            "meetingType": "company",
+            "date": date,
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "participantIds": [],
+        })
+    };
+
+    // A: mom_saved_by exists -> attributed to Alice
+    let m_a = post(&owner, app.url("/meetings"), mk("Legacy A", "2026-08-01")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = '  Note from Alice.  ', mom_saved_by = $2::uuid, mom_saved_at = '2026-08-01T11:30:00Z' WHERE id = $1::uuid")
+        .bind(&m_a)
+        .bind(&alice_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // B: mom_saved_by is NULL (deleted user ON DELETE SET NULL) -> falls back to organizer (Bob)
+    let m_b = post(&owner, app.url("/meetings"), mk("Legacy B", "2026-08-02")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = 'Note falling back to organizer.', mom_saved_by = NULL, organizer_id = $2::uuid WHERE id = $1::uuid")
+        .bind(&m_b)
+        .bind(&bob_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // C: mom_saved_by and organizer_id are NULL -> falls back to created_by (owner)
+    let m_c = post(&owner, app.url("/meetings"), mk("Legacy C", "2026-08-03")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = 'Note falling back to creator.', mom_saved_by = NULL, organizer_id = NULL WHERE id = $1::uuid")
+        .bind(&m_c)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // D: all three author columns NULL -> skipped cleanly without failing migration, mom_notes kept
+    let m_d = post(&owner, app.url("/meetings"), mk("Legacy D", "2026-08-04")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = 'Unattributed legacy note.', mom_saved_by = NULL, organizer_id = NULL, created_by = NULL WHERE id = $1::uuid")
+        .bind(&m_d)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+
+    // E: same author already has a matching contribution -> must not duplicate
+    let m_e = post(&owner, app.url("/meetings"), mk("Legacy E", "2026-08-05")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = 'Already migrated.', mom_saved_by = $2::uuid WHERE id = $1::uuid")
+        .bind(&m_e)
+        .bind(&owner_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (s, _) = send(&owner, Method::POST, app.url(&format!("/meetings/{m_e}/contributions")), json!({"content": "Already migrated."})).await;
+    assert_eq!(s, 201);
+
+    // F: a different user independently contributed identical text -> must NOT skip Alice's legacy note
+    let m_f = post(&owner, app.url("/meetings"), mk("Legacy F", "2026-08-06")).await["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE meetings SET mom_notes = 'Same text.', mom_saved_by = $2::uuid WHERE id = $1::uuid")
+        .bind(&m_f)
+        .bind(&alice_id)
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let (s, _) = send(&owner, Method::POST, app.url(&format!("/meetings/{m_f}/contributions")), json!({"content": "Same text."})).await;
+    assert_eq!(s, 201);
+
+    // Run migration SQL twice to confirm idempotency
+    sqlx::raw_sql(migration_sql).execute(&app.state.db).await.unwrap();
+    sqlx::raw_sql(migration_sql).execute(&app.state.db).await.unwrap();
+
+    let all_ids = vec![
+        uuid::Uuid::parse_str(&m_a).unwrap(),
+        uuid::Uuid::parse_str(&m_b).unwrap(),
+        uuid::Uuid::parse_str(&m_c).unwrap(),
+        uuid::Uuid::parse_str(&m_d).unwrap(),
+        uuid::Uuid::parse_str(&m_e).unwrap(),
+        uuid::Uuid::parse_str(&m_f).unwrap(),
+    ];
+
+    let rows: Vec<(String, Option<uuid::Uuid>, String)> = sqlx::query_as(
+        "SELECT meeting_id::text, discussion_id, author_id::text || '|' || content
+           FROM meeting_contributions
+          WHERE meeting_id = ANY($1::uuid[])
+          ORDER BY meeting_id, author_id",
+    )
+    .bind(&all_ids)
+    .fetch_all(&app.state.db)
+    .await
+    .unwrap();
+
+    assert_eq!(rows.len(), 6, "expected A, B, C, single E, and both Owner+Alice on F (D skipped): {rows:?}");
+    let find = |mid: &str| rows.iter().find(|r| r.0 == mid).unwrap();
+    assert_eq!(find(&m_a).1, None, "discussion_id must be nullable/NULL");
+    assert_eq!(find(&m_a).2, format!("{alice_id}|Note from Alice."));
+    assert_eq!(find(&m_b).2, format!("{bob_id}|Note falling back to organizer."));
+    assert_eq!(find(&m_c).2, format!("{owner_id}|Note falling back to creator."));
+    assert!(rows.iter().all(|r| r.0 != m_d));
+    assert_eq!(rows.iter().filter(|r| r.0 == m_e).count(), 1, "same-author matching contribution must not duplicate");
+    let f_rows: Vec<&str> = rows.iter().filter(|r| r.0 == m_f).map(|r| r.2.as_str()).collect();
+    assert_eq!(f_rows.len(), 2, "different author's identical text must not skip legacy note: {f_rows:?}");
+    assert!(f_rows.contains(&format!("{owner_id}|Same text.").as_str()));
+    assert!(f_rows.contains(&format!("{alice_id}|Same text.").as_str()));
+
+    // Verify original meetings.mom_notes values remain untouched
+    let preserved: i64 = sqlx::query_scalar("SELECT count(*) FROM meetings WHERE id = ANY($1::uuid[]) AND mom_notes IS NOT NULL")
+        .bind(&all_ids)
+        .fetch_one(&app.state.db)
+        .await
+        .unwrap();
+    assert_eq!(preserved, 6);
+
+    // Verify LATERAL fallback handles even a non-existent/deleted mom_saved_by UUID (e.g. from a restore)
+    let fallback_id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT author.id
+           FROM meetings m
+           CROSS JOIN LATERAL (
+               SELECT u.id
+               FROM (VALUES (1, '00000000-0000-0000-0000-00000000dead'::uuid), (2, m.organizer_id), (3, m.created_by)) AS c(ord, user_id)
+               JOIN users u ON u.id = c.user_id AND u.workspace_id = m.workspace_id
+               ORDER BY c.ord
+               LIMIT 1
+           ) AS author
+          WHERE m.id = $1::uuid",
+    )
+    .bind(uuid::Uuid::parse_str(&m_b).unwrap())
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(fallback_id.to_string(), bob_id);
+}
