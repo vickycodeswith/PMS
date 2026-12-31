@@ -1212,6 +1212,17 @@ function MomSection({
               <label htmlFor={canContribute ? 'mom-collab-note-input' : undefined} className="mom-field-label">
                 <NotebookPen size={14} aria-hidden /> Contributions {contributions.length > 0 && <span className="faint small">({contributions.length})</span>}
               </label>
+              <span className="spacer" />
+              {canContribute && (
+                <button
+                  type="button"
+                  className="btn btn-sm mom-secondary-btn no-print"
+                  disabled={noteBusy || !noteDraft.trim()}
+                  onClick={addContribution}
+                >
+                  <Plus size={13} aria-hidden /> {noteBusy ? 'Adding…' : 'Add'}
+                </button>
+              )}
             </div>
 
             {showLegacyNote && (
@@ -1302,8 +1313,8 @@ function MomSection({
               <div className="mom-note-composer no-print">
                 <textarea
                   id="mom-collab-note-input"
-                  className="input mom-notes-textarea"
-                  rows={2}
+                  className="input mom-compact-input mom-compact-textarea"
+                  rows={1}
                   value={noteDraft}
                   onChange={(e) => setNoteDraft(e.target.value)}
                   placeholder="Write your contribution..."
@@ -1316,16 +1327,6 @@ function MomSection({
                   }}
                 />
                 {noteErr && <span className="error-text small" role="alert">{noteErr}</span>}
-                <div className="mom-note-composer-foot">
-                  <button
-                    type="button"
-                    className="btn btn-sm mom-secondary-btn"
-                    disabled={noteBusy || !noteDraft.trim()}
-                    onClick={addContribution}
-                  >
-                    <Plus size={13} aria-hidden /> {noteBusy ? 'Adding…' : 'Add Contribution'}
-                  </button>
-                </div>
               </div>
             )}
           </div>
@@ -1335,6 +1336,17 @@ function MomSection({
               <label htmlFor={canContribute ? 'mom-recording-input' : undefined} className="mom-field-label">
                 <Video size={14} aria-hidden /> Video Recording Link {recordingLinks.length > 0 && <span className="faint small">({recordingLinks.length})</span>}
               </label>
+              <span className="spacer" />
+              {canContribute && (
+                <button
+                  type="button"
+                  className="btn btn-sm mom-secondary-btn no-print"
+                  disabled={linkBusy || !linkDraft.trim()}
+                  onClick={addRecordingLink}
+                >
+                  <Plus size={13} aria-hidden /> {linkBusy ? 'Adding…' : 'Add Link'}
+                </button>
+              )}
             </div>
 
             {showLegacyRecording && (
@@ -1425,7 +1437,7 @@ function MomSection({
                 <input
                   id="mom-recording-input"
                   type="url"
-                  className="input input-sm"
+                  className="input mom-compact-input"
                   value={linkDraft}
                   onChange={(e) => setLinkDraft(e.target.value)}
                   placeholder="https://..."
@@ -1438,16 +1450,6 @@ function MomSection({
                   }}
                 />
                 {linkErr && <span className="error-text small" role="alert">{linkErr}</span>}
-                <div className="mom-note-composer-foot">
-                  <button
-                    type="button"
-                    className="btn btn-sm mom-secondary-btn"
-                    disabled={linkBusy || !linkDraft.trim()}
-                    onClick={addRecordingLink}
-                  >
-                    <Plus size={13} aria-hidden /> {linkBusy ? 'Adding…' : 'Add Link'}
-                  </button>
-                </div>
               </div>
             )}
           </div>
