@@ -132,6 +132,33 @@ pub fn check(req: &Value, settings: &mut Value) -> ApiResult<()> {
             settings["announcement"] = json!({"id": crate::app::new_id(), "text": text, "tone": tone, "until": until, "at": Utc::now()});
         }
     }
+    if let Some(v) = req.get("branding") {
+        let o = v.as_object().ok_or_else(|| ApiError::bad("branding must be an object"))?;
+        let mut cur = settings["branding"].as_object().cloned().unwrap_or_default();
+        if let Some(name) = o.get("companyName") {
+            match name {
+                Value::Null => {
+                    cur.insert("companyName".into(), Value::Null);
+                }
+                Value::String(s) => {
+                    let t = s.trim();
+                    if t.chars().count() > 120 {
+                        return Err(ApiError::bad("companyName is 120 characters at most"));
+                    }
+                    cur.insert("companyName".into(), if t.is_empty() { Value::Null } else { json!(t) });
+                }
+                _ => return Err(ApiError::bad("companyName must be text")),
+            }
+        }
+        if let Some(mode) = o.get("mode") {
+            let m = mode.as_str().unwrap_or("");
+            if !["name", "banner"].contains(&m) {
+                return Err(ApiError::bad("branding mode must be name or banner"));
+            }
+            cur.insert("mode".into(), json!(m));
+        }
+        settings["branding"] = Value::Object(cur);
+    }
     Ok(())
 }
 
@@ -269,6 +296,86 @@ pub fn logo_url(settings: &Value) -> Value {
     }
 }
 
+// ---- workspace company branding (name or custom header banner) ----
+
+const BANNER_MAX: usize = 2 * 1024 * 1024;
+
+fn banner_key(workspace: Uuid) -> object_store::path::Path {
+    object_store::path::Path::from(format!("workspace/{workspace}/banner"))
+}
+
+/// `PUT /admin/workspace/banner`: upload a custom company banner image (PNG, JPEG, GIF or WebP, max 2 MB).
+pub async fn put_banner(State(state): State<AppState>, SessionUser(user): SessionUser, body: Bytes) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    if body.len() > BANNER_MAX {
+        return Err(ApiError::bad("the banner image is 2 MB at most"));
+    }
+    let mime = image_type(&body).ok_or_else(|| ApiError::bad("the banner is a PNG, JPEG, GIF or WebP image"))?;
+    state.blobs.put(&banner_key(user.workspace_id), body.into()).await.map_err(|e| ApiError::Internal(anyhow::anyhow!("storage: {e}")))?;
+    sqlx::query(
+        "UPDATE workspaces
+            SET settings = jsonb_set(
+                jsonb_set(settings, '{branding}', COALESCE(settings->'branding', '{}'::jsonb)),
+                '{branding,banner}',
+                $2
+            )
+          WHERE id = $1",
+    )
+    .bind(user.workspace_id)
+    .bind(json!({"type": mime, "at": Utc::now().timestamp_millis()}))
+    .execute(&state.db)
+    .await?;
+    audit(&state, user.workspace_id, Some(user.id), "workspace.banner", None, json!({"type": mime})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /admin/workspace/banner`: remove the custom company banner image for this workspace.
+pub async fn delete_banner(State(state): State<AppState>, SessionUser(user): SessionUser) -> ApiResult<StatusCode> {
+    require_admin(&user)?;
+    let _ = state.blobs.delete(&banner_key(user.workspace_id)).await;
+    sqlx::query(
+        "UPDATE workspaces
+            SET settings = CASE
+                WHEN settings ? 'branding' THEN jsonb_set(settings, '{branding}', (settings->'branding') - 'banner')
+                ELSE settings
+            END
+          WHERE id = $1",
+    )
+    .bind(user.workspace_id)
+    .execute(&state.db)
+    .await?;
+    audit(&state, user.workspace_id, Some(user.id), "workspace.banner", None, json!({"removed": true})).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /workspace/banner`: serves the authenticated user's workspace banner only.
+pub async fn banner(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> ApiResult<Response> {
+    let settings: Value = sqlx::query_scalar("SELECT settings FROM workspaces WHERE id = $1").bind(user.workspace_id).fetch_one(&state.db).await?;
+    let mime = settings["branding"]["banner"]["type"].as_str().ok_or(ApiError::NotFound("banner"))?.to_string();
+    let got = state.blobs.get(&banner_key(user.workspace_id)).await.map_err(|_| ApiError::NotFound("banner"))?;
+    let bytes = got.bytes().await.map_err(|e| ApiError::Internal(e.into()))?;
+    Ok((
+        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400".to_string()), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string())],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
+pub fn branding_json(settings: &Value) -> Value {
+    let b = &settings["branding"];
+    let company_name = b["companyName"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let mode = match b["mode"].as_str() {
+        Some("banner") => "banner",
+        _ => "name",
+    };
+    let banner_url = b["banner"]["at"].as_i64().map(|v| format!("/api/workspace/banner?v={v}"));
+    json!({
+        "companyName": company_name,
+        "mode": mode,
+        "bannerUrl": banner_url,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +402,11 @@ mod tests {
         assert!(check(&json!({"announcement": {"text": "x", "tone": "party"}}), &mut s).is_err());
         assert_eq!(image_type(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
         assert_eq!(image_type(b"<svg onload=alert(1)>"), None);
+        check(&json!({"branding": {"companyName": "  MAIIC Ultrasys Pvt. Ltd.  ", "mode": "banner"}}), &mut s).unwrap();
+        assert_eq!(branding_json(&s), json!({"companyName": "MAIIC Ultrasys Pvt. Ltd.", "mode": "banner", "bannerUrl": null}));
+        check(&json!({"branding": {"companyName": "", "mode": "name"}}), &mut s).unwrap();
+        assert_eq!(branding_json(&s), json!({"companyName": null, "mode": "name", "bannerUrl": null}));
+        assert!(check(&json!({"branding": {"mode": "both"}}), &mut s).is_err());
+        assert!(check(&json!({"branding": {"companyName": "x".repeat(121)}}), &mut s).is_err());
     }
 }

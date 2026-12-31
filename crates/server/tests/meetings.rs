@@ -589,3 +589,231 @@ async fn migration_0052_backfills_legacy_mom_notes_safely_and_idempotently() {
     .unwrap();
     assert_eq!(fallback_id.to_string(), bob_id);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collaborative_recording_links_attachments_and_migration_0053() {
+    let app = spawn().await;
+    let owner = app.setup(false).await;
+    let (admin, _) = app.user(&owner, "Ada Admin", "ada-rl@acme.test", "admin").await;
+    let (alice, alice_id) = app.user(&owner, "Alice Member", "alice-rl@acme.test", "member").await;
+    let (bob, _) = app.user(&owner, "Bob Member", "bob-rl@acme.test", "member").await;
+    let (guest, guest_id) = app.user(&owner, "Gary Guest", "gary-rl@acme.test", "guest").await;
+
+    let (s, m) = send(
+        &owner,
+        Method::POST,
+        app.url("/meetings"),
+        json!({
+            "title": "Links & Files Sync",
+            "meetingType": "company",
+            "date": "2026-09-01",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "participantIds": [alice_id, guest_id],
+        }),
+    )
+    .await;
+    assert_eq!(s, 201, "{m}");
+    let mid = m["id"].as_str().unwrap();
+
+    // 1. Invalid URL validation
+    for bad in ["javascript:alert(1)", "not-a-url", "", "   "] {
+        let (s, _) = send(&alice, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": bad})).await;
+        assert_eq!(s, 400, "bad url must fail: {bad:?}");
+    }
+
+    // 2. Owner, Admin, Alice (participant), and Bob (company-meeting member) all add links concurrently
+    let (r1, r2, r3, r4) = tokio::join!(
+        send(&owner, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": "https://rec.example.com/owner"})),
+        send(&admin, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": "https://rec.example.com/admin"})),
+        send(&alice, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": "https://rec.example.com/alice"})),
+        send(&bob, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": "https://rec.example.com/bob"})),
+    );
+    assert_eq!(r1.0, 201);
+    assert_eq!(r2.0, 201);
+    assert_eq!(r3.0, 201);
+    assert_eq!(r4.0, 201);
+    let alice_lid = r3.1["id"].as_str().unwrap();
+    let bob_lid = r4.1["id"].as_str().unwrap();
+
+    // 3. Author-only edit/delete on recording links (even Admin & Owner get 403 on Bob's link)
+    assert_eq!(
+        send(&alice, Method::PATCH, app.url(&format!("/meetings/{mid}/recording-links/{alice_lid}")), json!({"url": "https://rec.example.com/alice-v2"}))
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        send(&admin, Method::PATCH, app.url(&format!("/meetings/{mid}/recording-links/{bob_lid}")), json!({"url": "https://rec.example.com/hijack"})).await.0,
+        403
+    );
+    assert_eq!(send(&owner, Method::DELETE, app.url(&format!("/meetings/{mid}/recording-links/{bob_lid}")), Value::Null).await.0, 403);
+    assert_eq!(send(&alice, Method::DELETE, app.url(&format!("/meetings/{mid}/recording-links/{bob_lid}")), Value::Null).await.0, 403);
+
+    // 4. Guest (even invited) cannot add, edit, or delete recording links
+    assert_eq!(send(&guest, Method::POST, app.url(&format!("/meetings/{mid}/recording-links")), json!({"url": "https://rec.example.com/guest"})).await.0, 403);
+    assert_eq!(
+        send(&guest, Method::PATCH, app.url(&format!("/meetings/{mid}/recording-links/{alice_lid}")), json!({"url": "https://rec.example.com/g"})).await.0,
+        403
+    );
+    assert_eq!(send(&guest, Method::DELETE, app.url(&format!("/meetings/{mid}/recording-links/{alice_lid}")), Value::Null).await.0, 403);
+
+    // Verify canEdit flags + persistence + Markdown export
+    let detail = get(&admin, app.url(&format!("/meetings/{mid}"))).await;
+    let rls = detail["recordingLinks"].as_array().unwrap();
+    assert_eq!(rls.len(), 4);
+    assert_eq!(rls.iter().find(|r| r["id"] == alice_lid).unwrap()["canEdit"], false);
+    assert_eq!(rls.iter().find(|r| r["url"] == "https://rec.example.com/admin").unwrap()["canEdit"], true);
+    let md = alice.get(app.url(&format!("/meetings/{mid}/minutes.md"))).send().await.unwrap().text().await.unwrap();
+    assert!(md.contains("https://rec.example.com/alice-v2") && md.contains("https://rec.example.com/bob"), "{md}");
+
+    // 5. Individual attachments: Owner, Admin, Member upload; author-only delete; Guest blocked
+    async fn upload(c: &reqwest::Client, url: String, fname: &str, bytes: &'static [u8]) -> reqwest::Response {
+        let part = reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(fname.to_string()).mime_str("text/plain").unwrap();
+        let form = reqwest::multipart::Form::new().part("file", part);
+        c.post(url).multipart(form).send().await.unwrap()
+    }
+    let att_url = app.url(&format!("/meetings/{mid}/attachments"));
+    let u_owner = upload(&owner, att_url.clone(), "owner.txt", b"owner file").await;
+    assert_eq!(u_owner.status(), 201);
+    let u_admin = upload(&admin, att_url.clone(), "admin.txt", b"admin file").await;
+    assert_eq!(u_admin.status(), 201);
+    let u_alice = upload(&alice, att_url.clone(), "alice.txt", b"alice file").await;
+    assert_eq!(u_alice.status(), 201);
+    let alice_att_id = u_alice.json::<Value>().await.unwrap()[0]["id"].as_str().unwrap().to_string();
+    let u_guest = upload(&guest, att_url, "guest.txt", b"guest file").await;
+    assert_eq!(u_guest.status(), 403, "guest must not upload meeting attachments");
+
+    // Empty upload rejected
+    let empty_form = reqwest::multipart::Form::new();
+    let empty_resp = alice.post(app.url(&format!("/meetings/{mid}/attachments"))).multipart(empty_form).send().await.unwrap();
+    assert_eq!(empty_resp.status(), 400);
+
+    // Non-authors (including Owner, Admin, Bob, Guest) cannot delete Alice's attachment; Alice can
+    assert_eq!(send(&owner, Method::DELETE, app.url(&format!("/meeting-attachments/{alice_att_id}")), Value::Null).await.0, 403);
+    assert_eq!(send(&admin, Method::DELETE, app.url(&format!("/meeting-attachments/{alice_att_id}")), Value::Null).await.0, 403);
+    assert_eq!(send(&bob, Method::DELETE, app.url(&format!("/meeting-attachments/{alice_att_id}")), Value::Null).await.0, 403);
+    assert_eq!(send(&guest, Method::DELETE, app.url(&format!("/meeting-attachments/{alice_att_id}")), Value::Null).await.0, 403);
+    // Guest can still read/download attachments from a meeting they are invited to
+    assert_eq!(guest.get(app.url(&format!("/meeting-attachments/{alice_att_id}"))).send().await.unwrap().status(), 200);
+    // canDelete flag reflects strict author-only permissions
+    let owner_detail = get(&owner, app.url(&format!("/meetings/{mid}"))).await;
+    let atts = owner_detail["attachments"].as_array().unwrap();
+    assert_eq!(atts.iter().find(|a| a["id"] == alice_att_id.as_str()).unwrap()["canDelete"], false);
+    assert_eq!(atts.iter().find(|a| a["name"] == "owner.txt").unwrap()["canDelete"], true);
+    // Author deletes own attachment
+    assert_eq!(send(&alice, Method::DELETE, app.url(&format!("/meeting-attachments/{alice_att_id}")), Value::Null).await.0, 204);
+
+    // 6. Private project meeting isolation for links and attachments
+    let proj = post(&owner, app.url("/projects"), json!({"name": "Private Links", "key": "PRV"})).await;
+    let proj_id = proj["id"].as_str().unwrap();
+    assert_eq!(send(&owner, Method::PATCH, app.url("/projects/PRV"), json!({"defaultRole": "none"})).await.0, 200);
+    let (s, pm) = send(
+        &owner,
+        Method::POST,
+        app.url("/meetings"),
+        json!({
+            "title": "Private Links Sync",
+            "meetingType": "project",
+            "projectId": proj_id,
+            "date": "2026-09-02",
+            "startTime": "10:00",
+            "endTime": "11:00",
+            "participantIds": [],
+        }),
+    )
+    .await;
+    assert_eq!(s, 201, "{pm}");
+    let pmid = pm["id"].as_str().unwrap();
+    assert_eq!(send(&bob, Method::POST, app.url(&format!("/meetings/{pmid}/recording-links")), json!({"url": "https://rec.example.com/nope"})).await.0, 404);
+    let part = reqwest::multipart::Part::bytes(b"secret".to_vec()).file_name("secret.txt").mime_str("text/plain").unwrap();
+    let form = reqwest::multipart::Form::new().part("file", part);
+    assert_eq!(bob.post(app.url(&format!("/meetings/{pmid}/attachments"))).multipart(form).send().await.unwrap().status(), 404);
+
+    // 7. Migration 0053 backfill idempotency + author-scoped duplicate guard
+    sqlx::query("UPDATE meetings SET recording_url = 'https://rec.example.com/legacy', mom_saved_by = $2::uuid WHERE id = $1::uuid")
+        .bind(uuid::Uuid::parse_str(pmid).unwrap())
+        .bind(uuid::Uuid::parse_str(&alice_id).unwrap())
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    let mig53 = include_str!("../migrations/0053_mom_links_and_attachment_perms.sql");
+    sqlx::raw_sql(mig53).execute(&app.state.db).await.unwrap();
+    sqlx::raw_sql(mig53).execute(&app.state.db).await.unwrap();
+    let migrated_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM meeting_recording_links WHERE meeting_id = $1::uuid AND url = 'https://rec.example.com/legacy' AND author_id = $2::uuid",
+    )
+    .bind(uuid::Uuid::parse_str(pmid).unwrap())
+    .bind(uuid::Uuid::parse_str(&alice_id).unwrap())
+    .fetch_one(&app.state.db)
+    .await
+    .unwrap();
+    assert_eq!(migrated_count, 1);
+
+    // 8. Legacy recording_url preserved when PUT /meetings/{id}/mom omits recordingUrl
+    let (s, saved) =
+        send(&owner, Method::PUT, app.url(&format!("/meetings/{pmid}/mom")), json!({"points": [{"text": "Keep legacy rec", "memberIds": []}]})).await;
+    assert_eq!(s, 200);
+    assert_eq!(saved["recordingUrl"], "https://rec.example.com/legacy");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_company_branding_modes_banner_and_permissions() {
+    let app = spawn().await;
+    let owner = app.setup(false).await;
+    let (admin, _) = app.user(&owner, "Ada Admin", "ada-br@acme.test", "admin").await;
+    let (member, _) = app.user(&owner, "Mel Member", "mel-br@acme.test", "member").await;
+    let (guest, _) = app.user(&owner, "Gary Guest", "gary-br@acme.test", "guest").await;
+
+    // Default branding exposes companyName=null, mode=name, bannerUrl=null
+    let me0 = get(&member, app.url("/me")).await;
+    assert_eq!(me0["workspace"]["branding"], json!({"companyName": null, "mode": "name", "bannerUrl": null}));
+
+    // Owner sets company display name
+    assert_eq!(
+        send(&owner, Method::PUT, app.url("/admin/workspace"), json!({"branding": {"companyName": "MAIIC Ultrasys Pvt. Ltd.", "mode": "name"}})).await.0,
+        204
+    );
+    assert_eq!(get(&member, app.url("/me")).await["workspace"]["branding"]["companyName"], "MAIIC Ultrasys Pvt. Ltd.");
+    assert_eq!(get(&guest, app.url("/me")).await["workspace"]["branding"]["mode"], "name");
+
+    // Admin switches mode and uploads a valid PNG banner
+    assert_eq!(send(&admin, Method::PUT, app.url("/admin/workspace"), json!({"branding": {"mode": "banner"}})).await.0, 204);
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
+    let put_resp = admin.put(app.url("/admin/workspace/banner")).header("content-type", "image/png").body(png.to_vec()).send().await.unwrap();
+    assert_eq!(put_resp.status(), 204);
+
+    // Reject SVG banner
+    let svg_resp = admin
+        .put(app.url("/admin/workspace/banner"))
+        .header("content-type", "image/svg+xml")
+        .body("<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.status(), 400);
+
+    // Reject invalid mode
+    assert_eq!(send(&owner, Method::PUT, app.url("/admin/workspace"), json!({"branding": {"mode": "both"}})).await.0, 400);
+
+    // Member and Guest can view the banner (read-only) and get 403 on mutations
+    let me_mem = get(&member, app.url("/me")).await;
+    assert_eq!(me_mem["workspace"]["branding"]["mode"], "banner");
+    assert!(me_mem["workspace"]["branding"]["bannerUrl"].as_str().unwrap().starts_with("/api/workspace/banner?v="));
+    let get_mem = member.get(app.url("/workspace/banner")).send().await.unwrap();
+    assert_eq!(get_mem.status(), 200);
+    assert_eq!(get_mem.headers().get("content-type").unwrap(), "image/png");
+    assert_eq!(get_mem.headers().get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(guest.get(app.url("/workspace/banner")).send().await.unwrap().status(), 200);
+
+    for client in [&member, &guest] {
+        assert_eq!(send(client, Method::PUT, app.url("/admin/workspace"), json!({"branding": {"companyName": "Hack"}})).await.0, 403);
+        assert_eq!(client.put(app.url("/admin/workspace/banner")).body(png.to_vec()).send().await.unwrap().status(), 403);
+        assert_eq!(send(client, Method::DELETE, app.url("/admin/workspace/banner"), Value::Null).await.0, 403);
+    }
+
+    // Remove banner
+    assert_eq!(send(&owner, Method::DELETE, app.url("/admin/workspace/banner"), Value::Null).await.0, 204);
+    assert_eq!(member.get(app.url("/workspace/banner")).send().await.unwrap().status(), 404);
+    assert_eq!(get(&member, app.url("/me")).await["workspace"]["branding"]["bannerUrl"], Value::Null);
+}

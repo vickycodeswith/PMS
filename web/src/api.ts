@@ -78,13 +78,19 @@ export interface MeetingPolicy {
   allowParticipantMinutes?: boolean
 }
 
+export interface WorkspaceBranding {
+  companyName: string | null
+  mode: 'name' | 'banner'
+  bannerUrl: string | null
+}
+
 export interface Me {
   canCreateProjects?: boolean
   adminOnlyProjectCreation?: boolean
   user: User | null
   profile?: { title: string | null; locale: string | null; timezone: string | null }
   preferences?: Record<string, any>
-  workspace: { id: string; name: string; accentColor?: string | null; defaultLanguage?: string | null; weekStart?: string | null; retention?: Record<string, number> | null; uploads?: { blockedTypes?: string[]; maxMb?: number | null } | null; virusScanning?: boolean; maxUploadMb?: number; timer?: { rounding: number; reminderHours: number }; timeZone?: string | null; dateFormat?: DateFormat | null; announcement?: Announcement | null; features?: Partial<Record<Feature, boolean>>; logo?: string | null; favicon?: string; ai?: boolean; aiSetup?: { provider: 'anthropic' | 'openai-compatible'; model: string; local: boolean } | null; meetings?: MeetingPolicy | null } | null
+  workspace: { id: string; name: string; accentColor?: string | null; defaultLanguage?: string | null; weekStart?: string | null; retention?: Record<string, number> | null; uploads?: { blockedTypes?: string[]; maxMb?: number | null } | null; virusScanning?: boolean; maxUploadMb?: number; timer?: { rounding: number; reminderHours: number }; timeZone?: string | null; dateFormat?: DateFormat | null; announcement?: Announcement | null; features?: Partial<Record<Feature, boolean>>; logo?: string | null; favicon?: string; branding?: WorkspaceBranding; ai?: boolean; aiSetup?: { provider: 'anthropic' | 'openai-compatible'; model: string; local: boolean } | null; meetings?: MeetingPolicy | null } | null
   wikicraft?: { url: string | null; connected: boolean; personal: boolean }
   baseUrl?: string
   /** the workspace requires two-factor authentication and this person hasn't set it up */
@@ -232,6 +238,15 @@ export interface MeetingContribution {
   canEdit: boolean
 }
 
+export interface MeetingRecordingLink {
+  id: string
+  url: string
+  author: { id: string; name: string }
+  createdAt: string
+  updatedAt: string
+  canEdit: boolean
+}
+
 export interface MeetingAvailabilityEmployee {
   id: string
   userId: string
@@ -276,6 +291,7 @@ export interface MeetingAttachment {
   size: number
   discussionId: string | null
   uploadedBy: Named | null
+  canDelete?: boolean
   createdAt: string
   url: string
 }
@@ -377,6 +393,7 @@ export interface MeetingDetail extends MeetingTimeFields {
   actionItems: MeetingActionItem[]
   attachments: MeetingAttachment[]
   contributions?: MeetingContribution[]
+  recordingLinks?: MeetingRecordingLink[]
   events: MeetingEvent[]
   permissions: MeetingPermissions
 }

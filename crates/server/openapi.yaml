@@ -7034,7 +7034,7 @@ paths:
     patch:
       tags:
       - Meeting Minutes
-      summary: Updates a post-meeting contribution (author, organizer or administrator only).
+      summary: Updates a contribution (author only).
       operationId: updateMeetingContribution
       parameters:
       - name: id
@@ -7072,7 +7072,7 @@ paths:
     delete:
       tags:
       - Meeting Minutes
-      summary: Deletes a post-meeting contribution (author, organizer or administrator only).
+      summary: Deletes a contribution (author only).
       operationId: deleteMeetingContribution
       parameters:
       - name: id
@@ -7086,6 +7086,113 @@ paths:
         in: path
         required: true
         description: contribution id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/recording-links:
+    post:
+      tags:
+      - Meeting Minutes
+      summary: Adds an individual video recording link for an authorized active workspace member.
+      operationId: createMeetingRecordingLink
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /meetings/{id}/recording-links/{link_id}:
+    patch:
+      tags:
+      - Meeting Minutes
+      summary: Updates a video recording link (author only).
+      operationId: updateMeetingRecordingLink
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: link_id
+        in: path
+        required: true
+        description: recording link id
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Meeting Minutes
+      summary: Deletes a video recording link (author only).
+      operationId: deleteMeetingRecordingLink
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: meeting id
+        schema:
+          type: string
+          format: uuid
+      - name: link_id
+        in: path
+        required: true
+        description: recording link id
         schema:
           type: string
           format: uuid
@@ -17352,6 +17459,69 @@ paths:
       - Administration
       summary: The workspace's logo
       operationId: getWorkspaceLogo
+      description: Anyone in the workspace (404 without one).
+      responses:
+        '200':
+          description: the image (or JPEG, GIF, WebP)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/workspace/banner:
+    put:
+      tags:
+      - Administration
+      summary: Set the workspace's company banner
+      operationId: putWorkspaceBanner
+      description: 'Workspace admins, in the browser. The image itself is the body: PNG, JPEG, GIF or WebP up to 2 MB (not
+        SVG).'
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema:
+              type: string
+              format: binary
+              description: the image
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+      - session: []
+    delete:
+      tags:
+      - Administration
+      summary: Remove the workspace's company banner
+      operationId: deleteWorkspaceBanner
+      description: Workspace admins, in the browser.
+      responses:
+        '204':
+          description: Done (no content)
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+      - session: []
+  /workspace/banner:
+    get:
+      tags:
+      - Administration
+      summary: The workspace's company banner
+      operationId: getWorkspaceBanner
       description: Anyone in the workspace (404 without one).
       responses:
         '200':

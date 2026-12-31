@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Building2, CalendarDays, ChevronDown, ChevronLeft, Clock, Download, ExternalLink, FolderKanban,
-  History, MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, Upload, UserPlus, Users, Video, X,
+  History, MapPin, NotebookPen, Paperclip, Pencil, Plus, Printer, Trash2, Upload, UserPlus, Users, Video,
 } from 'lucide-react'
 import {
   api, dateTime, type MeetingAttendance, type MeetingDetail as MeetingDetailData, type MeetingStatus, type Person,
@@ -60,6 +60,9 @@ const EVENT_LABELS: Record<string, () => string> = {
   'mom.contribution_added': () => 'Added a contribution',
   'mom.contribution_updated': () => 'Updated a contribution',
   'mom.contribution_deleted': () => 'Removed a contribution',
+  'mom.recording_added': () => 'Added a recording link',
+  'mom.recording_updated': () => 'Updated a recording link',
+  'mom.recording_deleted': () => 'Removed a recording link',
 }
 
 function eventLabel(action: string): string {
@@ -385,6 +388,7 @@ type ConfirmTarget =
   | { kind: 'meeting' }
   | { kind: 'attachment'; id: string; name: string }
   | { kind: 'note'; id: string }
+  | { kind: 'recording'; id: string }
 
 export default function MeetingDetail() {
   const { id = '' } = useParams()
@@ -535,6 +539,16 @@ export default function MeetingDetail() {
     }
   }
 
+  const removeRecordingLink = async (linkId: string) => {
+    try {
+      await api.del(`/meetings/${meeting.id}/recording-links/${linkId}`)
+      refresh()
+      toast('Recording link removed')
+    } catch (e) {
+      toast((e as Error).message)
+    }
+  }
+
   const confirmAction = async () => {
     if (!confirming) return
     try {
@@ -545,6 +559,8 @@ export default function MeetingDetail() {
         nav('/meetings')
       } else if (confirming.kind === 'note') {
         await removeContribution(confirming.id)
+      } else if (confirming.kind === 'recording') {
+        await removeRecordingLink(confirming.id)
       } else {
         await removeAttachment(confirming.id)
       }
@@ -562,6 +578,8 @@ export default function MeetingDetail() {
         return t('Remove attachment “{name}”?', { name: confirming.name })
       case 'note':
         return 'Delete this contribution?'
+      case 'recording':
+        return 'Delete this recording link?'
       default:
         return ''
     }
@@ -575,6 +593,8 @@ export default function MeetingDetail() {
         return <p>{t('The file is removed from this meeting.')}</p>
       case 'note':
         return <p>This contribution will be removed from the Minutes of Meeting (MoM).</p>
+      case 'recording':
+        return <p>This video recording link will be removed from the meeting.</p>
       default:
         return null
     }
@@ -729,6 +749,7 @@ export default function MeetingDetail() {
         uploading={uploading}
         onRemoveAttachment={(attId, name) => setConfirming({ kind: 'attachment', id: attId, name })}
         onRemoveNote={(noteId) => setConfirming({ kind: 'note', id: noteId })}
+        onRemoveRecording={(linkId) => setConfirming({ kind: 'recording', id: linkId })}
       />
 
       {/* 3. Participants */}
@@ -844,7 +865,9 @@ export default function MeetingDetail() {
               ? t('Delete meeting')
               : confirming.kind === 'note'
                 ? 'Delete contribution'
-                : t('Remove attachment')
+                : confirming.kind === 'recording'
+                  ? 'Delete link'
+                  : t('Remove attachment')
           }
           danger
           onClose={() => setConfirming(null)}
@@ -862,6 +885,7 @@ function MomSection({
   uploading,
   onRemoveAttachment,
   onRemoveNote,
+  onRemoveRecording,
 }: {
   meeting: MeetingDetailData
   onRefresh: () => void
@@ -869,13 +893,14 @@ function MomSection({
   uploading: boolean
   onRemoveAttachment: (id: string, name: string) => void
   onRemoveNote: (id: string) => void
+  onRemoveRecording: (id: string) => void
 }) {
   const toast = useToast()
   const people = usePeople()
   const canSaveMom = !!meeting.permissions.canSaveMom
   const canTagMembers = !!meeting.permissions.canTagMembers
   const canContribute = !!meeting.permissions.canContribute
-  const canAttach = meeting.permissions.canManageMinutes
+  const canAttach = canContribute
 
   interface DraftRow {
     key: string
@@ -896,14 +921,12 @@ function MomSection({
     }))
   }
 
-  const snapshot = (r: DraftRow[], rec: string) =>
+  const snapshot = (r: DraftRow[]) =>
     JSON.stringify({
       r: r.map((x) => ({ t: x.text.trim(), m: [...x.memberIds].sort() })),
-      rec: rec.trim(),
     })
 
   const [rows, setRows] = useState<DraftRow[]>(() => buildDrafts(meeting))
-  const [recordingUrl, setRecordingUrl] = useState(meeting.recordingUrl ?? '')
   const [saving, setSaving] = useState(false)
   const [saveErr, setSaveErr] = useState('')
   const [noteDraft, setNoteDraft] = useState('')
@@ -913,10 +936,20 @@ function MomSection({
   const [editingNoteText, setEditingNoteText] = useState('')
   const [editNoteBusy, setEditNoteBusy] = useState(false)
   const [editNoteErr, setEditNoteErr] = useState('')
+  const [linkDraft, setLinkDraft] = useState('')
+  const [linkBusy, setLinkBusy] = useState(false)
+  const [linkErr, setLinkErr] = useState('')
+  const [editingLinkId, setEditingLinkId] = useState<string | null>(null)
+  const [editingLinkUrl, setEditingLinkUrl] = useState('')
+  const [editLinkBusy, setEditLinkBusy] = useState(false)
+  const [editLinkErr, setEditLinkErr] = useState('')
 
   const contributions = meeting.contributions ?? []
   const legacyNote = meeting.momNotes?.trim() ?? ''
   const showLegacyNote = legacyNote.length > 0 && !contributions.some((c) => c.content.trim() === legacyNote)
+  const recordingLinks = meeting.recordingLinks ?? []
+  const legacyRecording = meeting.recordingUrl?.trim() ?? ''
+  const showLegacyRecording = legacyRecording.length > 0 && !recordingLinks.some((rl) => rl.url.trim() === legacyRecording)
 
   const addContribution = async () => {
     const content = noteDraft.trim()
@@ -969,16 +1002,70 @@ function MomSection({
     }
   }
 
+  const addRecordingLink = async () => {
+    const url = linkDraft.trim()
+    if (!url || linkBusy) return
+    if (!isHttpUrl(url)) {
+      setLinkErr('Link must start with http:// or https://')
+      return
+    }
+    setLinkErr('')
+    setLinkBusy(true)
+    try {
+      await api.post(`/meetings/${meeting.id}/recording-links`, { url })
+      setLinkDraft('')
+      toast('Recording link added')
+      onRefresh()
+    } catch (err) {
+      setLinkErr((err as Error).message)
+    } finally {
+      setLinkBusy(false)
+    }
+  }
+
+  const startEditLink = (linkId: string, url: string) => {
+    setEditingLinkId(linkId)
+    setEditingLinkUrl(url)
+    setEditLinkErr('')
+  }
+
+  const cancelEditLink = () => {
+    setEditingLinkId(null)
+    setEditingLinkUrl('')
+    setEditLinkErr('')
+  }
+
+  const saveEditedLink = async () => {
+    if (!editingLinkId || editLinkBusy) return
+    const url = editingLinkUrl.trim()
+    if (!url || !isHttpUrl(url)) {
+      setEditLinkErr('Link must start with http:// or https://')
+      return
+    }
+    setEditLinkErr('')
+    setEditLinkBusy(true)
+    try {
+      await api.patch(`/meetings/${meeting.id}/recording-links/${editingLinkId}`, { url })
+      setEditingLinkId(null)
+      setEditingLinkUrl('')
+      toast('Recording link updated')
+      onRefresh()
+    } catch (err) {
+      setEditLinkErr((err as Error).message)
+    } finally {
+      setEditLinkBusy(false)
+    }
+  }
+
   useEffect(() => {
     setRows(buildDrafts(meeting))
-    setRecordingUrl(meeting.recordingUrl ?? '')
-  }, [meeting.id, meeting.momSavedAt, meeting.recordingUrl, meeting.discussions.length])
+  }, [meeting.id, meeting.momSavedAt, meeting.discussions.length])
 
   const savedBaseline = useMemo(
-    () => snapshot(buildDrafts(meeting), meeting.recordingUrl ?? ''),
+    () => snapshot(buildDrafts(meeting)),
     [meeting],
   )
-  const isDirty = canSaveMom && snapshot(rows, recordingUrl) !== savedBaseline
+  const isDirty = canSaveMom && snapshot(rows) !== savedBaseline
 
   useEffect(() => {
     if (!isDirty) return
@@ -1009,10 +1096,6 @@ function MomSection({
     e?.preventDefault()
     if (saving) return
     setSaveErr('')
-    const trimmedRec = recordingUrl.trim()
-    if (trimmedRec && !isHttpUrl(trimmedRec)) {
-      return setSaveErr('Video recording link must start with http:// or https://')
-    }
     const filled = rows.filter((r) => r.text.trim().length > 0)
     if (filled.length === 0) {
       return setSaveErr('Add at least one discussion point before saving.')
@@ -1020,7 +1103,6 @@ function MomSection({
     setSaving(true)
     try {
       await api.put(`/meetings/${meeting.id}/mom`, {
-        recordingUrl: trimmedRec || null,
         points: filled.map((r) => ({ id: r.id, text: r.text.trim(), memberIds: r.memberIds })),
       })
       toast('Minutes of Meeting (MoM) saved')
@@ -1248,31 +1330,129 @@ function MomSection({
             )}
           </div>
 
-          <div className="mo-block mom-bottom-card">
-            <label htmlFor="mom-recording" className="mom-field-label">
-              <Video size={14} aria-hidden /> Video Recording Link
-            </label>
-            {canSaveMom && (
-              <input
-                id="mom-recording"
-                type="url"
-                className="input"
-                value={recordingUrl}
-                onChange={(e) => setRecordingUrl(e.target.value)}
-                placeholder="https://..."
-              />
+          <div className="mo-block mom-bottom-card mom-links-card" aria-label="Video recording links">
+            <div className="mom-subpanel-head">
+              <label htmlFor={canContribute ? 'mom-recording-input' : undefined} className="mom-field-label">
+                <Video size={14} aria-hidden /> Video Recording Link {recordingLinks.length > 0 && <span className="faint small">({recordingLinks.length})</span>}
+              </label>
+            </div>
+
+            {showLegacyRecording && (
+              <div className="mom-note-item mom-note-legacy">
+                <div className="mom-link-head">
+                  {meeting.momSavedBy && <Avatar name={meeting.momSavedBy.name} id={meeting.momSavedBy.id} size={18} decorative />}
+                  <span className="mom-note-author small mom-link-author">{meeting.momSavedBy?.name ?? 'Saved link'}</span>
+                </div>
+                {meeting.momSavedAt && <div className="faint small mom-note-time mom-link-time">{formatLocalDateTime(meeting.momSavedAt)}</div>}
+                <a href={legacyRecording} target="_blank" rel="noopener noreferrer" className="small mo-ext-link mom-recording-url">
+                  <ExternalLink size={12} aria-hidden />
+                  <span>{legacyRecording}</span>
+                </a>
+              </div>
             )}
-            {meeting.recordingUrl ? (
-              <a href={meeting.recordingUrl} target="_blank" rel="noopener noreferrer" className="small mo-ext-link mom-recording-url">
-                <ExternalLink size={12} aria-hidden />
-                <span>{meeting.recordingUrl}</span>
-              </a>
+
+            {recordingLinks.length > 0 ? (
+              <ul className="mom-collab-list" aria-label="Recording links list">
+                {recordingLinks.map((rl) => {
+                  const isEditingThis = editingLinkId === rl.id
+                  const isEdited = Boolean(rl.updatedAt && rl.createdAt && rl.updatedAt !== rl.createdAt)
+                  return (
+                    <li key={rl.id} className="mom-note-item">
+                      <div className="mom-link-head">
+                        <Avatar name={rl.author.name} id={rl.author.id} size={18} decorative />
+                        <span className="mom-note-author small mom-link-author">{rl.author.name}</span>
+                        <span className="spacer" />
+                        {rl.canEdit && !isEditingThis && (
+                          <span className="mom-note-actions no-print">
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-xs"
+                              title="Edit link"
+                              aria-label={`Edit recording link by ${rl.author.name}`}
+                              onClick={() => startEditLink(rl.id, rl.url)}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-xs"
+                              title="Delete link"
+                              aria-label={`Delete recording link by ${rl.author.name}`}
+                              onClick={() => onRemoveRecording(rl.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                      <div className="faint small mom-note-time mom-link-time" title={isEdited ? `Edited ${formatLocalDateTime(rl.updatedAt)}` : undefined}>
+                        {formatLocalDateTime(rl.createdAt)}{isEdited ? ' · edited' : ''}
+                      </div>
+                      {isEditingThis ? (
+                        <div className="mom-note-edit no-print">
+                          <input
+                            type="url"
+                            className="input input-sm"
+                            value={editingLinkUrl}
+                            onChange={(e) => setEditingLinkUrl(e.target.value)}
+                            aria-label="Edit recording link URL"
+                            placeholder="https://..."
+                          />
+                          {editLinkErr && <span className="error-text small" role="alert">{editLinkErr}</span>}
+                          <div className="mom-note-edit-actions">
+                            <button type="button" className="btn btn-sm" disabled={editLinkBusy} onClick={cancelEditLink}>Cancel</button>
+                            <button type="button" className="btn btn-sm btn-primary" disabled={editLinkBusy || !editingLinkUrl.trim()} onClick={saveEditedLink}>
+                              {editLinkBusy ? 'Saving…' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <a href={rl.url} target="_blank" rel="noopener noreferrer" className="small mo-ext-link mom-recording-url">
+                          <ExternalLink size={12} aria-hidden />
+                          <span>{rl.url}</span>
+                        </a>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
             ) : (
-              !canSaveMom && <span className="faint small">No recording link added.</span>
+              !showLegacyRecording && !canContribute && <span className="faint small">No recording link added.</span>
+            )}
+
+            {canContribute && (
+              <div className="mom-note-composer no-print">
+                <input
+                  id="mom-recording-input"
+                  type="url"
+                  className="input input-sm"
+                  value={linkDraft}
+                  onChange={(e) => setLinkDraft(e.target.value)}
+                  placeholder="https://..."
+                  aria-label="Add a video recording link"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      addRecordingLink()
+                    }
+                  }}
+                />
+                {linkErr && <span className="error-text small" role="alert">{linkErr}</span>}
+                <div className="mom-note-composer-foot">
+                  <button
+                    type="button"
+                    className="btn btn-sm mom-secondary-btn"
+                    disabled={linkBusy || !linkDraft.trim()}
+                    onClick={addRecordingLink}
+                  >
+                    <Plus size={13} aria-hidden /> {linkBusy ? 'Adding…' : 'Add Link'}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
-          <div className="mo-block mom-bottom-card">
+          <div className="mo-block mom-bottom-card mom-attachments-card" aria-label="Attachments">
             <div className="mom-subpanel-head">
               <span className="mom-field-label">
                 <Paperclip size={14} aria-hidden /> Attachments ({meeting.attachments.length})
@@ -1288,20 +1468,34 @@ function MomSection({
             {meeting.attachments.length === 0 ? (
               <span className="faint small">No files uploaded yet.</span>
             ) : (
-              <div className="mom-files-list">
+              <ul className="mom-collab-list" aria-label="Uploaded files">
                 {meeting.attachments.map((a) => (
-                  <span key={a.id} className="mo-att-chip">
-                    <Paperclip size={12} aria-hidden />
-                    <a href={a.url} download={a.name}>{a.name}</a>
-                    <span className="faint small">{formatBytes(a.size)}</span>
-                    {canAttach && (
-                      <button type="button" className="icon-btn icon-btn-xs no-print" aria-label={`Remove ${a.name}`} onClick={() => onRemoveAttachment(a.id, a.name)}>
-                        <X size={12} />
-                      </button>
-                    )}
-                  </span>
+                  <li key={a.id} className="mom-note-item mom-att-item">
+                    <div className="mom-note-head">
+                      {a.uploadedBy && <Avatar name={a.uploadedBy.name} id={a.uploadedBy.id} size={18} decorative />}
+                      <span className="mom-note-author small">{a.uploadedBy?.name ?? 'Unknown'}</span>
+                      <span className="faint small mom-note-time">{formatLocalDateTime(a.createdAt)}</span>
+                      <span className="spacer" />
+                      {a.canDelete && (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-xs no-print"
+                          title="Delete attachment"
+                          aria-label={`Remove ${a.name}`}
+                          onClick={() => onRemoveAttachment(a.id, a.name)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="mom-att-file-row">
+                      <Paperclip size={12} aria-hidden />
+                      <a href={a.url} download={a.name} className="small mom-att-link">{a.name}</a>
+                      <span className="faint small">{formatBytes(a.size)}</span>
+                    </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </div>
         </div>

@@ -379,6 +379,7 @@ pub async fn me(
             "aiSetup": if user.is_admin() { crate::ai::setup_json(&state) } else { Value::Null },
             "logo": crate::features::logo_url(&settings),
             "favicon": crate::features::favicon_url(&settings),
+            "branding": crate::features::branding_json(&settings),
             "virusScanning": user.is_admin() && state.config.clamav_address.as_deref().is_some_and(|a| !a.is_empty()),
             "maxUploadMb": state.config.max_upload_mb,
         },

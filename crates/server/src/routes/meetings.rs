@@ -1870,6 +1870,115 @@ pub async fn tag_mom_members(
     Ok(Json(detail_json(&state, &user, &access).await?))
 }
 
+/// `POST /meetings/{id}/recording-links` — lets authorized active workspace members (Owner, Admin,
+/// Member with access to the meeting) add their own video recording link without overwriting anyone else's.
+pub async fn create_recording_link(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let access = meeting_access(&state, &user, id).await?;
+    if !access.can_contribute {
+        return Err(ApiError::Denied("only active workspace members with access to this meeting can add recording links".into()));
+    }
+    let url = validate_recording_url(req.get("url"))?.ok_or_else(|| ApiError::bad("url is required"))?;
+    let lid = new_id();
+    let mut tx = state.db.begin().await?;
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM meetings WHERE id = $1 AND workspace_id = $2 FOR SHARE")
+        .bind(id)
+        .bind(user.workspace_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(ApiError::NotFound("meeting"));
+    }
+    sqlx::query("INSERT INTO meeting_recording_links (id, meeting_id, author_id, url) VALUES ($1, $2, $3, $4)")
+        .bind(lid)
+        .bind(id)
+        .bind(user.id)
+        .bind(&url)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.recording_added")
+        .bind(json!({"recordingLinkId": lid}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({"id": lid, "url": url}))))
+}
+
+/// `PATCH /meetings/{id}/recording-links/{link_id}` — link author only.
+pub async fn update_recording_link(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((id, lid)): Path<(Uuid, Uuid)>,
+    Json(req): Json<Value>,
+) -> ApiResult<StatusCode> {
+    let access = meeting_access(&state, &user, id).await?;
+    let url = validate_recording_url(req.get("url"))?.ok_or_else(|| ApiError::bad("url is required"))?;
+    let mut tx = state.db.begin().await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_recording_links WHERE id = $1 AND meeting_id = $2 FOR UPDATE")
+        .bind(lid)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let author_id = author_id.ok_or(ApiError::NotFound("recording link"))?;
+    if !can_modify_contribution(access.can_contribute, author_id, user.id) {
+        return Err(ApiError::Denied("you can only edit your own recording links".into()));
+    }
+    sqlx::query("UPDATE meeting_recording_links SET url = $3, updated_at = now() WHERE id = $1 AND meeting_id = $2")
+        .bind(lid)
+        .bind(id)
+        .bind(&url)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.recording_updated")
+        .bind(json!({"recordingLinkId": lid}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /meetings/{id}/recording-links/{link_id}` — link author only.
+pub async fn delete_recording_link(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((id, lid)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let access = meeting_access(&state, &user, id).await?;
+    let mut tx = state.db.begin().await?;
+    let author_id: Option<Uuid> = sqlx::query_scalar("SELECT author_id FROM meeting_recording_links WHERE id = $1 AND meeting_id = $2 FOR UPDATE")
+        .bind(lid)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let author_id = author_id.ok_or(ApiError::NotFound("recording link"))?;
+    if !can_modify_contribution(access.can_contribute, author_id, user.id) {
+        return Err(ApiError::Denied("you can only delete your own recording links".into()));
+    }
+    sqlx::query("DELETE FROM meeting_recording_links WHERE id = $1 AND meeting_id = $2").bind(lid).bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(id)
+        .bind(user.id)
+        .bind("mom.recording_deleted")
+        .bind(json!({"recordingLinkId": lid}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `POST /meetings/{id}/contributions` — lets authorized active workspace members (Owner, Admin,
 /// Member with access to the meeting) append their own independent contribution without overwriting
 /// anyone else's content.
@@ -2622,8 +2731,8 @@ pub async fn upload_attachment(
     mut mp: Multipart,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let access = meeting_access(&state, &user, id).await?;
-    if !access.can_minutes {
-        return Err(ApiError::Denied("you don't have permission to attach files to this meeting".into()));
+    if !access.can_contribute {
+        return Err(ApiError::Denied("only active workspace members with access to this meeting can attach files".into()));
     }
 
     let max = state.config.max_upload_mb.saturating_mul(1024 * 1024);
@@ -2741,6 +2850,8 @@ pub async fn upload_attachment(
             "mime": mime,
             "size": size,
             "discussionId": discussion_id,
+            "uploadedBy": {"id": user.id, "name": user.name},
+            "canDelete": true,
             "url": format!("/api/meeting-attachments/{aid}")
         }));
     }
@@ -2754,8 +2865,8 @@ pub async fn upload_attachment(
     Ok((StatusCode::CREATED, Json(json!(out))))
 }
 
-async fn meeting_attachment(state: &AppState, id: Uuid) -> ApiResult<(Uuid, String, String, String, i64)> {
-    sqlx::query_as("SELECT meeting_id, name, mime, storage_key, size FROM meeting_attachments WHERE id = $1")
+async fn meeting_attachment(state: &AppState, id: Uuid) -> ApiResult<(Uuid, String, String, String, i64, Option<Uuid>)> {
+    sqlx::query_as("SELECT meeting_id, name, mime, storage_key, size, uploaded_by FROM meeting_attachments WHERE id = $1")
         .bind(id)
         .fetch_optional(&state.db)
         .await?
@@ -2764,23 +2875,36 @@ async fn meeting_attachment(state: &AppState, id: Uuid) -> ApiResult<(Uuid, Stri
 
 /// `GET /meeting-attachments/{id}`.
 pub async fn download_attachment(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<Response> {
-    let (meeting, name, mime, key, size) = meeting_attachment(&state, id).await?;
+    let (meeting, name, mime, key, size, _) = meeting_attachment(&state, id).await?;
     meeting_access(&state, &user, meeting).await?;
     super::attachments::serve(&state, &name, mime, key, size).await
 }
 
-/// `DELETE /meeting-attachments/{id}`.
+/// `DELETE /meeting-attachments/{id}` — uploader only.
 pub async fn delete_attachment(State(state): State<AppState>, CurrentUser(user): CurrentUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
-    let (meeting, name, _, key, _) = meeting_attachment(&state, id).await?;
+    let (meeting, name, _, key, _, uploaded_by) = meeting_attachment(&state, id).await?;
     let access = meeting_access(&state, &user, meeting).await?;
 
-    if !access.can_minutes {
-        return Err(ApiError::Denied("you don't have permission to remove attachments from this meeting".into()));
+    if !uploaded_by.is_some_and(|author_id| can_modify_contribution(access.can_contribute, author_id, user.id)) {
+        return Err(ApiError::Denied("you can only delete your own attachments".into()));
+    }
+
+    // Lock the database row inside a transaction while verifying author ownership before removing the blob.
+    let mut tx = state.db.begin().await?;
+    let locked: Option<(Option<Uuid>, String)> =
+        sqlx::query_as("SELECT uploaded_by, storage_key FROM meeting_attachments WHERE id = $1 AND meeting_id = $2 FOR UPDATE")
+            .bind(id)
+            .bind(meeting)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (locked_author, locked_key) = locked.ok_or(ApiError::NotFound("attachment"))?;
+    if !locked_author.is_some_and(|author_id| can_modify_contribution(access.can_contribute, author_id, user.id)) {
+        return Err(ApiError::Denied("you can only delete your own attachments".into()));
     }
 
     // Delete the stored object first. Treat an already-missing object as success
     // so a retry can finish removing the database record.
-    match state.blobs.delete(&ObjPath::from(key)).await {
+    match state.blobs.delete(&ObjPath::from(if locked_key.is_empty() { key } else { locked_key })).await {
         Ok(()) => {}
         Err(object_store::Error::NotFound { .. }) => {}
         Err(e) => {
@@ -2788,10 +2912,16 @@ pub async fn delete_attachment(State(state): State<AppState>, CurrentUser(user):
         }
     }
 
-    // Keep the database record until storage deletion succeeds.
-    sqlx::query("DELETE FROM meeting_attachments WHERE id = $1").bind(id).execute(&state.db).await?;
-
-    record_event(&state, meeting, Some(user.id), "attachment.deleted", json!({"attachmentId": id, "name": name})).await;
+    sqlx::query("DELETE FROM meeting_attachments WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO meeting_events (id, meeting_id, actor_id, action, data) VALUES ($1, $2, $3, $4, $5)")
+        .bind(new_id())
+        .bind(meeting)
+        .bind(user.id)
+        .bind("attachment.deleted")
+        .bind(json!({"attachmentId": id, "name": name}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2882,6 +3012,25 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
            JOIN users u ON u.id = c.author_id
            LEFT JOIN employees e ON e.user_id = u.id AND e.workspace_id = u.workspace_id
           WHERE c.meeting_id = $1 ORDER BY c.created_at ASC, c.id ASC",
+    )
+    .bind(row.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    #[derive(sqlx::FromRow)]
+    struct RecordingLinkRow {
+        id: Uuid,
+        author_id: Uuid,
+        author_name: String,
+        url: String,
+        created_at: DateTime<Utc>,
+        updated_at: DateTime<Utc>,
+    }
+    let recording_links: Vec<RecordingLinkRow> = sqlx::query_as(
+        "SELECT rl.id, rl.author_id, u.name AS author_name, rl.url, rl.created_at, rl.updated_at
+           FROM meeting_recording_links rl
+           JOIN users u ON u.id = rl.author_id
+          WHERE rl.meeting_id = $1 ORDER BY rl.created_at ASC, rl.id ASC",
     )
     .bind(row.id)
     .fetch_all(&state.db)
@@ -3016,7 +3165,19 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
             json!({
                 "id": a.id, "name": a.name, "mime": a.mime, "size": a.size, "discussionId": a.discussion_id,
                 "uploadedBy": a.uploaded_by.map(|id| json!({"id": id, "name": a.uploaded_by_name})),
+                "canDelete": a.uploaded_by.is_some_and(|author_id| can_modify_contribution(access.can_contribute, author_id, user.id)),
                 "createdAt": a.created_at, "url": format!("/api/meeting-attachments/{}", a.id),
+            })
+        })
+        .collect();
+    let recording_links_json: Vec<Value> = recording_links
+        .iter()
+        .map(|rl| {
+            json!({
+                "id": rl.id, "url": rl.url,
+                "author": { "id": rl.author_id, "name": rl.author_name },
+                "createdAt": rl.created_at, "updatedAt": rl.updated_at,
+                "canEdit": can_modify_contribution(access.can_contribute, rl.author_id, user.id),
             })
         })
         .collect();
@@ -3131,6 +3292,7 @@ async fn detail_json(state: &AppState, user: &User, access: &Access) -> ApiResul
     out.insert("actionItems".into(), json!(actions_json));
     out.insert("attachments".into(), json!(attachments_json));
     out.insert("contributions".into(), json!(contributions_json));
+    out.insert("recordingLinks".into(), json!(recording_links_json));
     out.insert(
         "events".into(),
         json!(
@@ -3191,7 +3353,16 @@ pub async fn minutes_markdown(State(state): State<AppState>, CurrentUser(user): 
         md.push_str(&format!("- **Location / link:** {l}\n"));
     }
     if let Some(rec) = detail["recordingUrl"].as_str().filter(|s| !s.is_empty()) {
-        md.push_str(&format!("- **Recording:** {rec}\n"));
+        let already = detail["recordingLinks"].as_array().is_some_and(|arr| arr.iter().any(|rl| rl["url"].as_str().map(str::trim) == Some(rec.trim())));
+        if !already {
+            md.push_str(&format!("- **Recording:** {rec}\n"));
+        }
+    }
+    if let Some(rls) = detail["recordingLinks"].as_array().filter(|a| !a.is_empty()) {
+        md.push_str("- **Recordings:**\n");
+        for rl in rls {
+            md.push_str(&format!("  - {} ({})\n", rl["url"].as_str().unwrap_or(""), rl["author"]["name"].as_str().unwrap_or("")));
+        }
     }
     if let Some(o) = detail["organizer"]["name"].as_str() {
         md.push_str(&format!("- **Organizer:** {o}\n"));
