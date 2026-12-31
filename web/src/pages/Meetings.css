@@ -311,12 +311,11 @@ label.btn { position: relative; cursor: pointer; }
 .mom-popover-field .select { width: 100%; }
 .mom-popover-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 
-/* bottom 3 separate equal-width compact cards in one row on desktop (matching Attachments reference width) */
+/* bottom 3 separate equal-width compact cards spanning 100% of MoM width on desktop */
 .mom-bottom-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  max-width: 919px;
   width: 100%;
   min-width: 0;
   align-items: start;
@@ -380,7 +379,7 @@ label.btn { position: relative; cursor: pointer; }
 
 /* tablet */
 @media (max-width: 960px) {
-  .mom-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: none; }
+  .mom-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mom-point-blocks {
     grid-template-columns: 34px minmax(0, 1fr) 176px 34px;
   }
