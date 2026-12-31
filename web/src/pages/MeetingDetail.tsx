@@ -1216,11 +1216,11 @@ function MomSection({
 
             {showLegacyNote && (
               <div className="mom-note-item mom-note-legacy">
-                <div className="mom-note-head">
+                <div className="mom-link-head">
                   {meeting.momSavedBy && <Avatar name={meeting.momSavedBy.name} id={meeting.momSavedBy.id} size={18} decorative />}
-                  <span className="mom-note-author small">{meeting.momSavedBy?.name ?? 'Previous MoM note'}</span>
-                  {meeting.momSavedAt && <span className="faint small mom-note-time">{formatLocalDateTime(meeting.momSavedAt)}</span>}
+                  <span className="mom-note-author small mom-link-author">{meeting.momSavedBy?.name ?? 'Previous MoM note'}</span>
                 </div>
+                {meeting.momSavedAt && <div className="faint small mom-note-time mom-link-time">{formatLocalDateTime(meeting.momSavedAt)}</div>}
                 <p className="mom-note-body mo-pre small">{legacyNote}</p>
               </div>
             )}
@@ -1232,12 +1232,9 @@ function MomSection({
                   const isEdited = Boolean(c.updatedAt && c.createdAt && c.updatedAt !== c.createdAt)
                   return (
                     <li key={c.id} className="mom-note-item">
-                      <div className="mom-note-head">
+                      <div className="mom-link-head">
                         <Avatar name={c.author.name} id={c.author.id} size={18} decorative />
-                        <span className="mom-note-author small">{c.author.name}</span>
-                        <span className="faint small mom-note-time" title={isEdited ? `Edited ${formatLocalDateTime(c.updatedAt)}` : undefined}>
-                          {formatLocalDateTime(c.createdAt)}{isEdited ? ' · edited' : ''}
-                        </span>
+                        <span className="mom-note-author small mom-link-author">{c.author.name}</span>
                         <span className="spacer" />
                         {c.canEdit && !isEditingThis && (
                           <span className="mom-note-actions no-print">
@@ -1261,6 +1258,9 @@ function MomSection({
                             </button>
                           </span>
                         )}
+                      </div>
+                      <div className="faint small mom-note-time mom-link-time" title={isEdited ? `Edited ${formatLocalDateTime(c.updatedAt)}` : undefined}>
+                        {formatLocalDateTime(c.createdAt)}{isEdited ? ' · edited' : ''}
                       </div>
                       {isEditingThis ? (
                         <div className="mom-note-edit no-print">
@@ -1471,10 +1471,9 @@ function MomSection({
               <ul className="mom-collab-list" aria-label="Uploaded files">
                 {meeting.attachments.map((a) => (
                   <li key={a.id} className="mom-note-item mom-att-item">
-                    <div className="mom-note-head">
+                    <div className="mom-link-head">
                       {a.uploadedBy && <Avatar name={a.uploadedBy.name} id={a.uploadedBy.id} size={18} decorative />}
-                      <span className="mom-note-author small">{a.uploadedBy?.name ?? 'Unknown'}</span>
-                      <span className="faint small mom-note-time">{formatLocalDateTime(a.createdAt)}</span>
+                      <span className="mom-note-author small mom-link-author">{a.uploadedBy?.name ?? 'Unknown'}</span>
                       <span className="spacer" />
                       {a.canDelete && (
                         <button
@@ -1488,6 +1487,7 @@ function MomSection({
                         </button>
                       )}
                     </div>
+                    <div className="faint small mom-note-time mom-link-time">{formatLocalDateTime(a.createdAt)}</div>
                     <div className="mom-att-file-row">
                       <Paperclip size={12} aria-hidden />
                       <a href={a.url} download={a.name} className="small mom-att-link">{a.name}</a>
