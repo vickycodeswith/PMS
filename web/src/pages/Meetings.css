@@ -311,11 +311,13 @@ label.btn { position: relative; cursor: pointer; }
 .mom-popover-field .select { width: 100%; }
 .mom-popover-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 
-/* bottom 3 separate compact cards in one row on desktop */
+/* bottom 3 separate equal-width compact cards in one row on desktop (matching Attachments reference width) */
 .mom-bottom-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  max-width: 919px;
+  width: 100%;
   min-width: 0;
   align-items: start;
 }
@@ -325,8 +327,9 @@ label.btn { position: relative; cursor: pointer; }
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
-.mom-field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-soft); }
+.mom-field-label { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-soft); min-width: 0; white-space: nowrap; }
 .mom-field-label svg { color: var(--text-faint); flex: none; }
 .mom-notes-textarea { width: 100%; min-height: 48px; padding: 6px 8px; font-size: 12.5px; resize: vertical; background: var(--bg-input); }
 .mom-readonly-box { padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-soft); color: var(--text); min-height: 36px; }
@@ -366,7 +369,8 @@ label.btn { position: relative; cursor: pointer; }
 .mom-att-file-row svg { color: var(--text-faint); flex: none; }
 .mom-att-link { color: var(--text); text-decoration: none; overflow-wrap: anywhere; font-weight: 500; }
 .mom-att-link:hover { text-decoration: underline; }
-.mom-subpanel-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mom-subpanel-head { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-height: 28px; min-width: 0; max-width: 100%; }
+.mom-subpanel-head .btn { flex: none; white-space: nowrap; }
 .mom-recording-url { font-size: 12px; overflow-wrap: anywhere; }
 .mom-files-list { display: flex; flex-wrap: wrap; gap: 5px; }
 
@@ -376,7 +380,7 @@ label.btn { position: relative; cursor: pointer; }
 
 /* tablet */
 @media (max-width: 960px) {
-  .mom-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mom-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: none; }
   .mom-point-blocks {
     grid-template-columns: 34px minmax(0, 1fr) 176px 34px;
   }
